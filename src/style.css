@@ -948,3 +948,81 @@ h3 {
     width: 15px;
   }
 }
+
+.hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.hint span {
+  font-weight: 500;
+  color: #635291;
+}
+.hint .quiet {
+  padding: 2px 3px;
+}
+.picker {
+  z-index: 3;
+  flex-direction: column;
+  flex-wrap: nowrap;
+  max-height: min(38vh, 360px);
+  max-width: 95%;
+  min-width: 195px;
+  overflow: auto;
+  box-shadow: 0 8px 22px #22155b14;
+}
+.picker button {
+  justify-content: space-between;
+  overflow-wrap: anywhere;
+  flex: none;
+}
+.picker kbd {
+  font: 11px system-ui;
+  border: 1px solid #cec3f4;
+  border-radius: 4px;
+  padding: 1px 5px;
+}
+.entry {
+  display: grid;
+  gap: 2px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--soft);
+}
+progress {
+  width: 100%;
+  accent-color: var(--purple);
+}
+.activity,
+.fields details {
+  font-size: 13px;
+  color: #595473;
+  padding: 7px 0;
+}
+summary {
+  cursor: pointer;
+}
+@media (max-width: 610px) {
+  .hint span {
+    order: -1;
+    width: 100%;
+  }
+  .bar {
+    flex-wrap: wrap;
+  }
+  .hint .quiet {
+    font-size: 11px;
+  }
+  .bar select {
+    padding-inline: 2px;
+  }
+  .composer {
+    padding-inline: 8px;
+  }
+  .actions {
+    flex-wrap: wrap;
+    height: auto;
+  }
+}

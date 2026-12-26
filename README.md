@@ -1,0 +1,111 @@
+# Meetup
+
+One group chat for ChatGPT, Gemini and Claude on your Mac. Ask one participant to design something, invite a second to review it, then come back to the first without copying replies between apps.
+
+```text
+You       @chatgpt Design a small offline-first task tracker.
+ChatGPT   I'd start with SQLite and a local change log...
+You       @gemini Where could this lose data?
+Gemini    Two devices can edit the same task while offline...
+You       How would you resolve that?
+Gemini    I'd preserve both versions until...
+You       @claude Which trade-off would you choose?
+```
+
+Meetup runs a local web UI and calls the providers' command-line clients. Your existing desktop conversations stay in their original apps. Each new Meetup chat has its own shared transcript.
+
+## Run on macOS
+
+Use Node.js 24 or newer, npm, Git and at least one signed-in client. Install the clients from their publishers. Check that your plan covers the CLI and models you intend to use. Access, quotas and additional charges depend on your account.
+
+| Participant | Client | Sign in | Check |
+| --- | --- | --- | --- |
+| ChatGPT | [Codex](https://developers.openai.com/codex/cli/) | `codex login` | `codex login status` |
+| Claude | [Claude Code](https://code.claude.com/docs/en/overview) | `claude auth login` | `claude auth status` |
+| Gemini | [Antigravity](https://antigravity.google/) | `agy login` | `agy usage` |
+
+```sh
+git clone https://github.com/pa-ra-kram/meetup.git
+cd meetup
+npm ci
+npm run build
+npm start
+```
+
+Open [127.0.0.1:4317](http://127.0.0.1:4317/). Select **Models** and check sign-ins. Send a short tagged question to a signed-in participant. A labelled reply confirms that the client works.
+
+If a CLI is outside your PATH, set `MEETUP_CODEX`, `MEETUP_CLAUDE` or `MEETUP_AGY` to its absolute executable path. Meetup also looks for `agy` in `~/Library/Application Support/Meetup/bin`. Select a different Gemini model if the default is unavailable. PDF text extraction requires `pdftotext`.
+
+The clients used during development were Codex CLI 0.180.0-alpha.5.1, Claude Code 2.1.258 and Antigravity CLI 1.6.4. Flags and model IDs can change between releases.
+
+## Control who answers
+
+- Type `@cl` and press Tab to complete `@claude`. Use the arrow keys to choose a suggestion. Escape closes the list. Enter sends and Shift+Enter inserts a line break.
+- A new chat stays silent until you mention someone. Use `@chatgpt`, `@gemini`, `@claude` or `@all`. A name on its own asks for a view on the discussion so far.
+- Untagged follow-ups go to the last individual you addressed. After addressing several people, mention someone again. Check the recipient below the composer before sending.
+- Use **Silent note** to add context without inviting a reply. Notes are visible in later prompts. Click the token estimate to disable automatic follow-ups for a chat.
+- With several recipients, **Independent** gives them the same starting conversation. **Sequential** lets each see previous replies in that round. Mentions inside a reply never start another turn.
+- Use **Message options > Ask independently** to ask a second participant the original question with the preceding history. **No history** leaves out the transcript. Shared instructions, memory and approved decisions still apply.
+
+## Manage context
+
+**Models** sets defaults or a one-message override. **Profile & memory** includes a prompt for collecting background from your existing chats. Review each export before adding it to the shared profile. Raw imports stay separate until you share them. Set common rules in **Instructions** and narrower rules in project or chat settings.
+
+**Inspect context** previews the text for the first recipient. Images travel separately. Use the token estimate for conversation settings.
+
+- **Compact now** offers editable local excerpts or a summary from a chosen participant. A provider summary sends older text to that client and uses quota.
+- Automatic compaction uses local excerpts at roughly 80% of the chat budget. Excerpts can omit details. Pin important messages verbatim or record decisions explicitly. Recent messages and pins remain in context. Restore full history at any time.
+- The budget estimates text usage. Provider limits vary. Meetup rejects prompts above 360 KB. Large attachments, pinned messages and tool descriptions can still exceed this limit.
+- Optional provider session reuse sends missed turns to a compatible discussion session. Reset sessions in conversation settings if a client loses its place. CLI history may persist outside Meetup.
+- **Branch from here** copies the conversation through the chosen message. Return a selected finding to the parent as a note. Branches share project settings and project decisions.
+
+## Work with files
+
+Create a project and select a trusted, specific folder. Type `#` to find a file or directory, then press Tab. Check the context before sharing source. References such as `#src/app.tsx` and `#src/` attach up to 25 text files and 200 KB per message.
+
+| Mode | What happens |
+| --- | --- |
+| Discuss | Chat with the selected context. Participants can propose file or MCP actions for individual review. |
+| Plan | Confirm temporary access to inspect an eligible text copy of the project. No changes are applied. |
+| Build | Enable reviewed changes in project settings. Confirm a temporary working copy for the turn. Inspect proposed edits and new files before applying them. |
+
+Native subagents are optional for a single Plan or Build turn where the client supports them. Codex can run sandboxed commands. Claude has a restricted set of file tools. Gemini uses Antigravity's sandbox and edit settings. Capabilities differ between clients. A working copy does not isolate an untrusted project or CLI from the host.
+
+Review the activity and diff on the reply. Attach the diff to a message for another opinion or run a supported check against the proposed copy. **Apply changes** and **Review undo** check affected files against saved contents. If a file has changed, review a fresh proposal. Undo covers Meetup file edits only. It cannot reverse remote actions or arbitrary command effects.
+
+The workspace copy is limited to 2,500 UTF-8 text files, 120 KB per file and 20 MB total. It skips hidden files, common secret names, symlinks and typical dependency and build folders. In Git projects it uses tracked and non-ignored untracked files. Filters cannot identify every secret. Build proposals cover creations and modifications, up to 100 files and 2 MB per proposal. Deletions and binary edits are excluded.
+
+**Run checks** uses macOS `sandbox-exec` with network access denied and a temporary copy. Available checks are `node --test`, `npm test --offline` and `python3 -m unittest discover`. Tests requiring installed project dependencies may fail. Output becomes part of the chat. **Preview tracked Git changes** compares tracked files to HEAD and lets you inspect the diff before attaching it.
+
+## Connect tools
+
+1. Open **Connections**.
+2. Add a trusted Notion, GitHub, HTTP or local MCP server.
+3. Complete sign-in if prompted.
+4. Enable reviewed actions in the project.
+5. Select the server and participants allowed to request tools.
+6. Review the exact tool and arguments before approving each request.
+
+A successful tool result appears in the chat and can be shared on the next turn. A project URL alone grants no tool access. Use least-privilege credentials. Local MCP servers run programs as your user.
+
+## Privacy and operation
+
+Meetup binds to `127.0.0.1` and has no separate user login. Use it on a trusted single-user Mac. Keep it off public tunnels and shared networks. Model requests go to external providers. Check the transcript, attached data, connected tools and each client's own settings before using confidential material.
+
+Chats, profile, memory, file checkpoints and optional connection credentials live in `~/Library/Application Support/Meetup/meetup.sqlite` without application-level encryption. Keep the data directory outside the repository. Stop the service before backing up the directory. For an isolated foreground instance, set `MEETUP_HOME` and `MEETUP_PORT` before starting.
+
+To run at login, stop the foreground server and run `npm run deploy`. This builds the app and registers a per-user LaunchAgent pointing to the current checkout. Verify the local page opens. After moving the checkout or changing client paths, finish active turns and run the command again.
+
+```sh
+# Check the service
+launchctl print gui/$(id -u)/local.meetup.chat
+
+# Stop the service
+launchctl bootout gui/$(id -u)/local.meetup.chat
+```
+
+## Development
+
+Run `npm test` for offline regression tests, then `npm run build` for type checking and the production bundle. The tests use disposable data and simulated replies. They do not require provider accounts. The local MCP fixture exercises the SDK transport.
+
+The React client lives in `src/`. The Node server uses built-in SQLite. `core.mjs` handles routing and context, `providers.mjs` launches clients, and `workspace.mjs` handles project copies, checks and file review. Keep credentials, private transcripts and personal defaults out of issues and commits.

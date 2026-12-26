@@ -21,7 +21,7 @@ export function folder(value) {
     throw Error('Select a specific project folder.');
   return root;
 }
-function allowed(s) {
+export function allowed(s) {
   return (
     s &&
     !s.startsWith('.') &&
@@ -30,7 +30,7 @@ function allowed(s) {
 }
 export function fileAction(project, req, commit) {
   const root = folder(project?.root);
-  if (!root) throw Error('Choose a project folder first.');
+  if (!root || root !== project.root) throw Error('Choose the original project folder first.');
   const rel = req.args.path ?? '';
   const parts = rel === '' ? [] : rel.split('/');
   if (!parts.every(allowed) || (!parts.length && req.tool !== 'files.list'))
@@ -52,7 +52,9 @@ export function fileAction(project, req, commit) {
   const st = fs.statSync(dest, { throwIfNoEntry: false });
   if (st && (!st.isFile() || st.nlink !== 1 || st.size > 120000))
     throw Error('Only single-link text files up to 120 KB are supported.');
-  const old = st ? new TextDecoder('utf-8', { fatal: true }).decode(fs.readFileSync(dest)) : '';
+  const old = st
+    ? new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(fs.readFileSync(dest))
+    : '';
   if (old.includes('\0')) throw Error('Binary file.');
   if (req.tool === 'files.read') {
     if (!st) throw Error('File does not exist.');
@@ -63,6 +65,7 @@ export function fileAction(project, req, commit) {
     req.tool !== 'files.write' ||
     !project.write ||
     typeof content !== 'string' ||
+    content.includes('\0') ||
     Buffer.byteLength(content) > 120000
   )
     throw Error('Writing is disabled or file content is invalid.');
@@ -82,21 +85,25 @@ export function fileAction(project, req, commit) {
   return 'Wrote ' + rel;
 }
 
-export function catalog(project, connections) {
+export function catalog(project, connections, mode = 'discuss', participant) {
   const out = [];
   if (project?.root) {
     out.push(
       { name: 'files.list', args: { path: 'relative directory, empty string for root' } },
       { name: 'files.read', args: { path: 'relative file' } },
     );
-    if (project.write)
+    if (project.write && mode === 'discuss')
       out.push({
         name: 'files.write',
         args: { path: 'relative file, parent must exist', content: 'entire new text' },
       });
   }
   for (const c of connections.filter((c) => project?.connections?.includes(c.id))) {
-    if (project.write)
+    if (
+      project.write &&
+      mode !== 'plan' &&
+      (!project.mcpParticipants || project.mcpParticipants.includes(participant))
+    )
       for (const t of c.tools)
         out.push({
           name: c.name + '.' + t.name,

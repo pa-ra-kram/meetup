@@ -1,0 +1,265 @@
+import fs from 'node:fs';
+import { join, dirname } from 'node:path';
+import { execFileSync, execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { randomUUID } from 'node:crypto';
+import { createTwoFilesPatch } from 'diff';
+import { folder, allowed, fileAction } from './tools.mjs';
+import { data } from './providers.mjs';
+
+const exclude =
+  /^(dist|build|coverage|vendor|target|out|__pycache__|venv|Pods|DerivedData|private|tokens?|auth|passwords?|.*\.env|.*\.min\.(js|css))$|(?:^|[._-])(?:secret|credential|token|key)s?(?:[._-]|$)|[\x00-\x1f]/i;
+function safe(name) {
+  return allowed(name) && !exclude.test(name);
+}
+export function indexFiles(root) {
+  if (fs.realpathSync(root) !== root) throw Error('Project path changed. Select the folder again.');
+  let parent = root;
+  while (!fs.existsSync(join(parent, '.git')) && parent !== dirname(parent)) parent = dirname(parent);
+  if (fs.existsSync(join(parent, '.git'))) {
+    const paths = execFileSync(
+      'git',
+      [
+        '-c',
+        'core.fsmonitor=false',
+        '-C',
+        root,
+        'ls-files',
+        '--cached',
+        '--others',
+        '--exclude-standard',
+        '-z',
+        '--',
+        '.',
+      ],
+      { encoding: 'utf8', timeout: 8000, maxBuffer: 4000000, stdio: ['ignore', 'pipe', 'ignore'] },
+    ).split('\0');
+    if (paths.length > 20001) throw Error('Select a smaller project folder.');
+    return [...new Set(paths.filter((p) => p && p.split('/').every(safe)))].filter((p) => {
+      let dest = root;
+      for (const part of p.split('/')) {
+        dest = join(dest, part);
+        if (fs.lstatSync(dest, { throwIfNoEntry: false })?.isSymbolicLink()) return false;
+      }
+      return fs.lstatSync(dest, { throwIfNoEntry: false })?.isFile();
+    });
+  }
+
+  const list = [];
+  let count = 0;
+  function walk(rel) {
+    if (rel.split('/').length > 24) throw Error('Choose a shallower folder.');
+    for (const d of fs.readdirSync(join(root, rel), { withFileTypes: true })) {
+      if (++count > 20000) throw Error('Select a smaller project folder.');
+      if (!safe(d.name) || d.isSymbolicLink()) continue;
+      const path = rel + d.name;
+      if (d.isDirectory()) walk(path + '/');
+      else if (d.isFile()) list.push(path);
+    }
+  }
+  walk('');
+  return list;
+}
+export function referenced(project, text) {
+  if (!project?.root || !/(?:^|\s)#[\w-]/.test(text)) return [];
+  const root = folder(project.root);
+  if (root !== project.root) throw Error('Select the original project folder.');
+  const names = new Set();
+  const files = indexFiles(root);
+  for (const match of text.matchAll(/(?:^|\s)#([\w./-]+)/g)) {
+    const part = match[1].replace(/\.$/, '');
+    const selected = files.filter((f) => (part.endsWith('/') ? f.startsWith(part) : f === part));
+    if (!selected.length && /[./]/.test(part)) throw Error('No accessible match for #' + part);
+    for (const item of selected) names.add(item);
+  }
+  if (names.size > 25) throw Error('Reference up to 25 files at once.');
+  let bytes = 0;
+  return [...names].map((name) => {
+    const text = fileAction(project, { tool: 'files.read', args: { path: name } });
+    if ((bytes += Buffer.byteLength(text)) > 200000) throw Error('Referenced files exceed 200 KB.');
+    return { name, text, ref: true };
+  });
+}
+function readTree(root) {
+  const files = new Map();
+  let size = 0;
+  for (const name of indexFiles(root)) {
+    const f = join(root, name),
+      st = fs.lstatSync(f);
+    if (!st.isFile() || st.nlink !== 1 || st.size > 120000) continue;
+    let body;
+    try {
+      body = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(fs.readFileSync(f));
+    } catch {
+      continue;
+    }
+    if (body.includes('\0')) continue;
+    if ((size += st.size) > 20000000 || files.size >= 2500)
+      throw Error('Workspace copy exceeds 20 MB or 2500 text files. Choose a smaller folder.');
+    files.set(name, body);
+  }
+  return files;
+}
+export function copyProject(project) {
+  const root = folder(project?.root);
+  if (!root || root !== project.root) throw Error('Choose the original project folder first.');
+  const before = readTree(root);
+  const dir = fs.realpathSync(fs.mkdtempSync(join(data, 'work/project-')));
+  const clean = () => fs.rmSync(dir, { recursive: true, force: true });
+  try {
+    for (const [name, body] of before) {
+      fs.mkdirSync(dirname(join(dir, name)), { recursive: true });
+      fs.writeFileSync(join(dir, name), body, { flag: 'wx' });
+    }
+    return {
+      dir,
+      clean,
+      changes() {
+        if (fs.existsSync(join(dir, '.git'))) throw Error('Unexpected repository inside project copy.');
+        const after = readTree(dir);
+        const changes = [];
+        for (const [name, body] of after) {
+          const old = before.get(name) ?? null;
+          if (old === body) continue;
+          changes.push({ name, old, body });
+        }
+        if (changes.length > 100 || Buffer.byteLength(JSON.stringify(changes)) > 2000000)
+          throw Error('Patch exceeds 100 files or 2 MB. Split the task.');
+        return { root, changes };
+      },
+    };
+  } catch (e) {
+    clean();
+    throw e;
+  }
+}
+function relativeTarget(root, name) {
+  if (!name.split('/').every(allowed)) throw Error('Blocked path.');
+  let path = root;
+  for (const part of name.split('/')) {
+    path = join(path, part);
+    const st = fs.lstatSync(path, { throwIfNoEntry: false });
+    if (st?.isSymbolicLink()) throw Error('Symlinks are not supported.');
+  }
+  return path;
+}
+export function showPatch(batch, reverse = false) {
+  return batch.changes
+    .map((c) => {
+      const from = reverse ? c.body : c.old,
+        to = reverse ? c.old : c.body;
+      return createTwoFilesPatch(
+        from === null ? '/dev/null' : c.name,
+        to === null ? '/dev/null' : c.name,
+        from ?? '',
+        to ?? '',
+      );
+    })
+    .join('\n');
+}
+export function applyPatch(project, batch, reverse = false) {
+  if (!project?.write || !batch || folder(project.root) !== batch.root)
+    throw Error('Original writable project required.');
+  writeChanges(batch, reverse);
+}
+function writeChanges(batch, reverse) {
+  const writes = batch.changes.map((c) => {
+    const path = relativeTarget(batch.root, c.name);
+    const st = fs.lstatSync(path, { throwIfNoEntry: false });
+    if (st && (!st.isFile() || st.nlink !== 1 || st.size > 120000))
+      throw Error('Unsupported file: ' + c.name);
+    const original = st ? fs.readFileSync(path, 'utf8') : null;
+    if (original !== (reverse ? c.body : c.old))
+      throw Error(c.name + ' changed since the checkpoint. No files were written.');
+    return { path, original, next: reverse ? c.old : c.body, mode: st?.mode & 0o777 };
+  });
+  function put({ path, mode }, content) {
+    if (content === null) return fs.unlinkSync(path);
+    fs.mkdirSync(dirname(path), { recursive: true });
+    const tmp = path + '.meetup-' + randomUUID();
+    try {
+      fs.writeFileSync(tmp, content, { mode: mode || 0o600, flag: 'wx' });
+      if (mode) fs.chmodSync(tmp, mode);
+      fs.renameSync(tmp, path);
+    } finally {
+      fs.rmSync(tmp, { force: true });
+    }
+  }
+  const done = [];
+  try {
+    for (const w of writes) {
+      put(w, w.next);
+      done.unshift(w);
+    }
+  } catch (e) {
+    for (const w of done) put(w, w.original);
+    throw e;
+  }
+}
+export function gitReview(project) {
+  const root = folder(project?.root);
+  if (!root || root !== project.root) throw Error('Select the original project folder.');
+  const git = (...args) =>
+    execFileSync('git', ['-c', 'core.fsmonitor=false', '-C', root, ...args], {
+      encoding: 'utf8',
+      maxBuffer: 300000,
+      timeout: 8000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+  if (fs.realpathSync(git('rev-parse', '--show-toplevel').trim()) !== root)
+    throw Error('Choose the repository root.');
+  const names = git('diff', '--no-ext-diff', '--name-only', '-z', 'HEAD', '--')
+    .split('\0')
+    .filter((n) => n && n.split('/').every(safe));
+  if (!names.length) throw Error('No eligible tracked changes relative to HEAD.');
+  const diff = git('--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv', 'HEAD', '--', ...names);
+  return { name: 'review.diff', text: diff };
+}
+export async function runCheck(project, batch, command, signal) {
+  const commands = {
+    node: ['node', '--test'],
+    npm: ['npm', 'test', '--offline'],
+    python: ['python3', '-m', 'unittest', 'discover'],
+  };
+  if (!Object.hasOwn(commands, command) || process.platform !== 'darwin') throw Error('Unsupported check.');
+  const work = copyProject(project);
+  try {
+    if (batch) writeChanges({ ...batch, root: work.dir }, false);
+    const home = fs.realpathSync(work.dir);
+    const profile = `(version 1)
+ (deny default)
+ (allow process-exec process-fork sysctl-read mach-lookup file-read-metadata)
+ (allow file-read* (literal "/") (subpath "/usr") (subpath "/System") (subpath "/Library")
+   (subpath "/opt/homebrew/Cellar") (subpath "/opt/homebrew/bin") (subpath "/bin")
+   (subpath "/dev") (subpath "/private/etc") (subpath ${JSON.stringify(dirname(dirname(process.execPath)))}))
+ (allow file-read* file-write* (subpath ${JSON.stringify(home)}) (literal "/dev/null"))`;
+    const [bin, ...args] = commands[command];
+    const opts = {
+      signal,
+      cwd: home,
+      timeout: 60000,
+      maxBuffer: 50000,
+      env: { PATH: process.env.PATH, HOME: home, TMPDIR: home, CI: '1' },
+    };
+    try {
+      const { stdout, stderr } = await promisify(execFile)(
+        '/usr/bin/sandbox-exec',
+        ['-p', profile, '/usr/bin/env', bin, ...args],
+        opts,
+      );
+      return 'Passed: ' + commands[command].join(' ') + '\n' + stdout + stderr;
+    } catch (e) {
+      return (
+        'Check failed or unavailable: ' +
+        commands[command].join(' ') +
+        '\n' +
+        [e.stdout, e.stderr, e.signal || e.code || 'Unable to run test command']
+          .filter(Boolean)
+          .join('\n')
+          .slice(0, 12000)
+      );
+    }
+  } finally {
+    work.clean();
+  }
+}

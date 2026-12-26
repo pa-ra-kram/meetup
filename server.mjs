@@ -1,13 +1,24 @@
+import { actions } from './actions.mjs';
+import { copyProject, referenced, showPatch } from './workspace.mjs';
 import http from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { randomUUID as uid } from 'node:crypto';
+import { randomUUID as uid, createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { data, run, status, selectedModel } from './providers.mjs';
 import { modelList } from './models.mjs';
-import { defaults, recipients, requestFrom, promptFor } from './core.mjs';
+import {
+  defaults,
+  route,
+  compactView,
+  summarySource,
+  extractSummary,
+  textSize,
+  requestFrom,
+  promptFor,
+} from './core.mjs';
 import { catalog, mcp, folder, fileAction } from './tools.mjs';
 
 const now = () => Date.now();
@@ -107,8 +118,75 @@ export function start(port = 4317, infer = run) {
   const origin = 'http://127.0.0.1:' + port;
   const projectOf = (r) => projects.find((p) => p.id === r.project);
   const closed = new Set();
-  const context = (id, r, past, current) =>
-    promptFor(id, past, current, settings, projectOf(r), r, catalog(projectOf(r), connections));
+  function context(id, r, past, current, options = {}) {
+    const project = projectOf(r);
+    const mode = current.access || 'discuss';
+    const tools = catalog(project, connections, mode, id);
+    const mayResume =
+      r.persistent &&
+      !current.blind &&
+      mode === 'discuss' &&
+      !current.independent &&
+      !(current.targets?.length > 1 && current.mode !== 'sequential');
+    const previous = mayResume ? get('sessions/' + r.id, {})[id] : null;
+    const key = createHash('sha256')
+      .update(
+        JSON.stringify([
+          settings.rules,
+          settings.name,
+          settings.profile,
+          settings.memory,
+          r.rules,
+          r.decisions,
+          r.compact,
+          project,
+          tools,
+          options.models?.[id],
+          options.effort?.[id],
+          past.filter((m) => m.pinned).map((m) => m.id),
+        ]),
+      )
+      .digest('hex');
+    const index = previous?.key === key ? past.findIndex((m) => m.id === previous.cursor) : -1;
+    const resume = index >= 0 ? previous.session : undefined;
+    const history = resume ? past.slice(index + 1) : current.blind ? past : compactView(r, past);
+    const prompt = promptFor(id, history, current, settings, project, r, tools, mode, current.delegation);
+    return { prompt, history, key, resume, persistent: mayResume ? r.id + '-' + id : undefined };
+  }
+  function prepareFiles(r, b) {
+    const files = filesFrom((b.files || []).filter((f) => !f.ref));
+    const refs = b.independent
+      ? r.messages
+          .find((m) => m.id === b.independent)
+          ?.files?.filter((f) => f.ref && b.files?.some((x) => x.ref && x.name === f.name)) || []
+      : referenced(projectOf(r), b.text || '');
+    return [...files, ...refs];
+  }
+  function earlier(r, b) {
+    const before = b.edit
+      ? r.messages.slice(
+          0,
+          r.messages.findIndex((x) => x.id === b.edit),
+        )
+      : r.messages;
+    if (b.independent) {
+      const index = before.findIndex((x) => x.id === b.independent && x.by === 'user');
+      must(index >= 0, 'Original question missing.');
+      return before.slice(0, index);
+    }
+    return before;
+  }
+  function autoSummary(r, past, user) {
+    if (user.blind || user.independent || !user.targets.length || r.autoCompact === false) return;
+    const view = compactView(r, past);
+    if (
+      view.filter((m) => !m.pinned && m.by !== 'summary' && (!m.status || m.status === 'done')).length < 3 ||
+      textSize([...view, user]) <= (r.budget || 70000) * 3.2
+    )
+      return;
+    const { old, through } = summarySource(r, past);
+    return { through, text: extractSummary(old), automatic: true };
+  }
   const publicState = () => ({
     settings,
     projects,
@@ -137,13 +215,42 @@ export function start(port = 4317, infer = run) {
     r.messages.push(...replies);
     persist(r);
     async function speak(m, prior) {
+      let workspace;
       const ctl = signalGroup.get(m.id);
       try {
         if (ctl.signal.aborted) throw Error('Stopped');
         m.status = 'running';
         persist(r);
-        const prompt = context(m.by, r, prior, user);
-        const images = [...prior.filter((x) => x.id !== user.id), user]
+        const ctx = context(m.by, r, prior, user, choices);
+        // A cancelled or failed turn can leave a partial transcript in the CLI.
+        if (ctx.resume) {
+          const key = 'sessions/' + r.id;
+          const sessions = get(key, {});
+          delete sessions[m.by];
+          save(key, sessions);
+        }
+        const prompt = ctx.prompt;
+        const activity = (text) => {
+          m.activity ??= [];
+          if (m.activity.length < 150 && m.activity.at(-1) !== text) {
+            m.activity.push(text);
+            notify();
+          }
+        };
+        if (user.access !== 'discuss') {
+          workspace = copyProject(projectOf(r));
+          activity('Opened a temporary project copy in ' + user.access + ' mode');
+        }
+        if (ctx.resume) activity('Resumed prior client session');
+        const runtime = {
+          dir: workspace?.dir,
+          activity,
+          mode: user.access,
+          delegation: user.delegation,
+          resume: ctx.resume,
+          persistent: ctx.persistent,
+        };
+        const images = [...ctx.history.filter((x) => x.id !== user.id), user]
           .flatMap((x) => x.files || [])
           .filter((f) => f.image);
         must(
@@ -153,17 +260,41 @@ export function start(port = 4317, infer = run) {
         m.model = selectedModel(m.by, choices) || 'CLI default';
         m.effort = choices.effort[m.by];
         let tick = 0;
-        const result = await infer(m.by, prompt, choices, images, ctl.signal, (s) => {
-          m.text = s;
-          if (now() - tick > 120) {
-            tick = now();
-            notify();
-          }
-        });
+        const result = await infer(
+          m.by,
+          prompt,
+          choices,
+          images,
+          ctl.signal,
+          (s) => {
+            m.text = s;
+            if (now() - tick > 120) {
+              tick = now();
+              notify();
+            }
+          },
+          runtime,
+        );
         if (ctl.signal.aborted) throw Error('Stopped');
-        Object.assign(m, result, { status: 'done' });
+        if (ctx.persistent && (result.session || ctx.resume)) {
+          const key = 'sessions/' + r.id;
+          save(key, {
+            ...get(key, {}),
+            [m.by]: { key: ctx.key, cursor: m.id, session: result.session || ctx.resume },
+          });
+        }
+        if (user.access === 'build') {
+          const batch = workspace.changes();
+          if (batch.changes.length) {
+            save('patch/' + m.id, { ...batch, project: r.project });
+            m.patch = { state: 'pending', files: batch.changes.map((c) => c.name) };
+            activity('Ready to review: ' + m.patch.files.join(', '));
+          } else activity('No eligible text changes');
+        }
+        Object.assign(m, { text: result.text, usage: result.usage, status: 'done' });
+        if (m.text.length < 200000) m.suggestion = m.text.match(/^Suggested memory:\s*(.+)$/im)?.[1];
         const req = requestFrom(m.text);
-        if (req && catalog(projectOf(r), connections).some((t) => t.name === req.tool)) {
+        if (req && catalog(projectOf(r), connections, user.access, m.by).some((t) => t.name === req.tool)) {
           m.request = req;
           m.scope = JSON.stringify([r.project, projectOf(r).root, projectOf(r).connections]);
         }
@@ -171,6 +302,7 @@ export function start(port = 4317, infer = run) {
         m.status = ctl.signal.aborted ? 'stopped' : 'failed';
         m.error = e.message;
       } finally {
+        workspace?.clean();
         signalGroup.delete(m.id);
         persist(r);
       }
@@ -192,7 +324,33 @@ export function start(port = 4317, infer = run) {
       effort: { ...settings.effort, ...b.once?.effort },
     };
     const text = String(b.text || '').trim(),
-      files = filesFrom(b.files || []);
+      files = prepareFiles(r, b);
+    const previous = earlier(r, b);
+    // Older open tabs label untagged drafts as notes. Keep that promise until reload.
+    const order = route(
+      text,
+      previous,
+      b.note,
+      r.continueLast !== false && !(b.note === false && !b.expected && !b.access),
+    );
+    if (b.expected)
+      must(
+        JSON.stringify(order) === JSON.stringify(b.expected),
+        'Recipient changed. Check the conversation before sending.',
+      );
+    const access = b.access || 'discuss';
+    must(['discuss', 'plan', 'build'].includes(access));
+    if (access !== 'discuss' && order.length) {
+      must(projectOf(r)?.root, 'Select a project folder for native work.');
+      must(access !== 'build' || projectOf(r).write, 'Enable reviewed changes first.');
+      must(b.nativeConfirmed === true, 'Confirm native access for this turn.');
+    }
+    if (b.review) {
+      const m = r.messages.find((x) => x.id === b.review);
+      const batch = get('patch/' + m?.id);
+      must(m?.patch && batch?.project === r.project && batch.root === projectOf(r)?.root, 'Missing patch.');
+      files.push({ name: 'review.diff', text: showPatch(batch) });
+    }
     must(text || files.length, 'Enter a message.');
     must(text.length <= 200000, 'Message exceeds 200,000 characters.');
     const last = r.messages.findLast((x) => x.by === 'user');
@@ -200,6 +358,9 @@ export function start(port = 4317, infer = run) {
     const user = {
       id: uid(),
       by: 'user',
+      access,
+      delegation: access !== 'discuss' && !!b.delegation,
+      independent: b.independent,
       at: now(),
       text,
       files,
@@ -213,12 +374,13 @@ export function start(port = 4317, infer = run) {
       save('version/' + uid(), r.messages.slice(r.messages.indexOf(last)));
       r.messages.splice(r.messages.indexOf(last));
     }
-    const past = b.blind ? [] : r.messages.slice();
-    const order = b.note ? [] : recipients(text);
+    const past = b.blind ? [] : previous.slice();
     user.note = !!b.note;
     user.targets = order;
     user.mode = b.mode;
     user.blind = !!b.blind;
+    const compact = autoSummary(r, past, user);
+    if (compact) r.compact = compact;
     if (!r.messages.length && r.title === 'New chat')
       r.title =
         text
@@ -281,8 +443,10 @@ export function start(port = 4317, infer = run) {
       p.root = folder(p.root?.trim());
       p.write = !!p.write;
       p.connections = p.connections || [];
-      if (p.id) Object.assign(must(projects.find((x) => x.id === p.id)), p);
-      else {
+      if (p.id) {
+        const project = must(projects.find((x) => x.id === p.id));
+        Object.assign(project, p, { decisions: project.decisions });
+      } else {
         p.id = uid();
         projects.push(p);
       }
@@ -321,7 +485,14 @@ export function start(port = 4317, infer = run) {
         .map((x) => x.id);
     }
     must(r, 'Chat not found.');
-    if (action === 'chat') return { ...r, busy: jobs.has(r.id) };
+    if (action === 'chat') {
+      const size =
+        textSize(compactView(r, r.messages)) +
+        Buffer.byteLength(
+          settings.profile + settings.memory + settings.rules + r.rules + (projectOf(r)?.rules || ''),
+        );
+      return { ...r, estimated: Math.ceil(size / 4), busy: jobs.has(r.id) };
+    }
     if (action === 'room') {
       must(!jobs.has(r.id), 'Wait until all participants finish.');
       Object.assign(r, {
@@ -339,19 +510,40 @@ export function start(port = 4317, infer = run) {
       return {};
     }
     if (action === 'context') {
-      const targets = b.note ? [] : recipients(b.text);
-      const current = { text: b.text, files: filesFrom(b.files || []), quote: undefined };
+      const past = earlier(r, b);
+      const targets = route(b.text, past, b.note, r.continueLast !== false);
+      const current = {
+        by: 'user',
+        targets,
+        mode: b.mode,
+        text: (b.text || '').trim(),
+        files: prepareFiles(r, b),
+        access: b.access,
+        delegation: b.delegation,
+        blind: b.blind,
+        independent: b.independent,
+      };
+      if (b.review) {
+        const m = r.messages.find((x) => x.id === b.review);
+        const batch = get('patch/' + m?.id);
+        must(m?.patch && batch?.project === r.project && batch.root === projectOf(r)?.root, 'Missing patch.');
+        current.files.push({ name: 'review.diff', text: showPatch(batch) });
+      }
       const q = r.messages.find((x) => x.id === b.quote);
       if (q) current.quote = { by: q.by, text: q.text.slice(0, 1600) };
-      const past = b.blind
-        ? []
-        : b.edit
-          ? r.messages.slice(
-              0,
-              r.messages.findIndex((x) => x.id === b.edit),
-            )
-          : r.messages;
-      return { targets, prompt: context(targets[0] || 'chatgpt', r, past, current) };
+      const compact = autoSummary(r, past, current);
+      const options = {
+        models: { ...settings.models, ...b.once?.models },
+        effort: { ...settings.effort, ...b.once?.effort },
+      };
+      const ctx = context(
+        targets[0] || 'chatgpt',
+        compact ? { ...r, compact } : r,
+        b.blind ? [] : past,
+        current,
+        options,
+      );
+      return { targets, prompt: ctx.prompt, resumed: !!ctx.resume };
     }
     if (action === 'tool') {
       const m = must(r.messages.find((x) => x.id === b.id)),
@@ -366,7 +558,9 @@ export function start(port = 4317, infer = run) {
         'Project access changed. Request the action again.',
       );
       must(
-        catalog(p, connections).some((x) => x.name === req.tool),
+        catalog(p, connections, r.messages.find((x) => x.id === m.parent)?.access, m.by).some(
+          (x) => x.name === req.tool,
+        ),
         'Tool is disabled for this project.',
       );
       if (req.tool === 'files.write' && !b.revision) return fileAction(p, req);
@@ -376,8 +570,22 @@ export function start(port = 4317, infer = run) {
       notify();
       try {
         let result;
-        if (req.tool.startsWith('files.')) result = fileAction(p, req, b.revision);
-        else {
+        if (req.tool.startsWith('files.')) {
+          let old = null;
+          if (req.tool === 'files.write') {
+            if (fs.existsSync(join(p.root, req.args.path)))
+              old = fileAction(p, { tool: 'files.read', args: req.args });
+          }
+          result = fileAction(p, req, b.revision);
+          if (req.tool === 'files.write') {
+            save('patch/' + m.id, {
+              project: r.project,
+              root: p.root,
+              changes: [{ name: req.args.path, old, body: req.args.content }],
+            });
+            m.patch = { state: 'applied', files: [req.args.path] };
+          }
+        } else {
           const c = must(connections.find((c) => c.name === req.tool.split('.')[0]));
           result = await mcp(c, origin, saveConnections, { request: req });
           must(typeof result === 'string', 'Reconnect the MCP server.');
@@ -392,7 +600,19 @@ export function start(port = 4317, infer = run) {
         notify();
       }
     }
-    throw Error('Unknown action.');
+    return actions(action, b, r, {
+      rooms,
+      project: projectOf(r),
+      settings,
+      save,
+      get,
+      persist,
+      jobs,
+      infer,
+      controllers: activeControllers,
+      notify,
+      projects,
+    });
   }
   const server = http.createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');

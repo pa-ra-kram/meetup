@@ -7,7 +7,7 @@ const label = 'local.meetup.chat';
 const plist = join(home, 'Library/LaunchAgents', label + '.plist');
 const domain = 'gui/' + process.getuid();
 const data = join(home, 'Library/Application Support/Meetup');
-const which = (s) => execFileSync('/usr/bin/which', [s], { encoding: 'utf8' }).trim();
+const which = (s) => spawnSync('/usr/bin/which', [s], { encoding: 'utf8' }).stdout?.trim() || s;
 const escape = (s) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 mkdirSync(dirname(plist), { recursive: true });
 mkdirSync(data, { recursive: true, mode: 0o700 });
@@ -22,8 +22,10 @@ const vars = {
     '/usr/sbin',
     '/sbin',
   ].join(':'),
-  MEETUP_CLAUDE: which('claude'),
-  MEETUP_CODEX: which('codex'),
+  MEETUP_AGY:
+    process.env.MEETUP_AGY || (existsSync(join(data, 'bin/agy')) ? join(data, 'bin/agy') : which('agy')),
+  MEETUP_CLAUDE: process.env.MEETUP_CLAUDE || which('claude'),
+  MEETUP_CODEX: process.env.MEETUP_CODEX || which('codex'),
   HOME: home,
 };
 const xml = `<?xml version="1.0" encoding="UTF-8"?>

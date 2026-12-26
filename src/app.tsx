@@ -20,6 +20,7 @@ import {
   X,
   Bookmark,
   ChevronRight,
+  CornerDownRight,
   ChevronDown,
   Archive,
   AtSign,
@@ -39,7 +40,7 @@ import {
   Unplug,
   SquarePen,
 } from 'lucide-react';
-import { people, recipients } from '../core.mjs';
+import { people, recipients, route, completion, suggestions } from '../core.mjs';
 import { ModelRow, type Catalog, type Choices } from './Models';
 import './style.css';
 type Obj = Record<string, any>;
@@ -52,6 +53,14 @@ type Room = {
   busy?: boolean;
   messages: Obj[];
   count?: number;
+  estimated?: number;
+  continueLast?: boolean;
+  autoCompact?: boolean;
+  budget?: number;
+  persistent?: boolean;
+  compact?: Obj;
+  parentRoom?: string;
+  decisions?: Obj[];
 };
 type State = { settings: Obj; projects: Obj[]; rooms: Room[]; connections: Obj[] };
 const labels: Record<string, string> = people;
@@ -176,6 +185,13 @@ function readAttachment(file: File): Promise<Obj> {
 function App() {
   const [catalog, setCatalog] = useState<Catalog>({});
   const [loadingModels, setLoadingModels] = useState(false);
+  const [paths, setPaths] = useState<string[]>([]),
+    [cursor, setCursor] = useState(0),
+    [choice, setChoice] = useState(0);
+  const [access, setAccess] = useState('discuss'),
+    [delegation, setDelegation] = useState(false);
+  const [independent, setIndependent] = useState(''),
+    [review, setReview] = useState('');
   const [once, setOnce] = useState<Choices>();
   async function loadModels(refresh = false) {
     setLoadingModels(true);
@@ -239,6 +255,7 @@ function App() {
     if (epoch.current === stamp) R(r);
   }
   useEffect(() => {
+    setPaths([]);
     refresh().catch(fail);
     const stream = new EventSource('/events');
     stream.onopen = () => {
@@ -301,6 +318,10 @@ function App() {
     L(type);
   }
   function reset() {
+    setAccess('discuss');
+    setDelegation(false);
+    setIndependent('');
+    setReview('');
     setOnce(undefined);
     N(false);
     D('');
@@ -314,7 +335,7 @@ function App() {
   function select(id: string) {
     if (sending) return;
     if (id !== active) {
-      drafts.current[active] = { draft, files, quote, edit, mode, blind, note, once };
+      drafts.current[active] = { draft, files, quote, edit, mode, blind, note, once, independent, review };
       const old = drafts.current[id];
       reset();
       if (old) {
@@ -326,6 +347,8 @@ function App() {
         H(old.blind);
         N(old.note);
         setOnce(old.once);
+        setIndependent(old.independent || '');
+        setReview(old.review || '');
       }
       A(id);
       localStorage.meetupChat = id;
@@ -362,7 +385,68 @@ function App() {
   const { settings, projects, rooms, connections } = state;
   const cur = room,
     project = projects.find((p) => p.id === cur.project);
-  const targets = note ? [] : (recipients(draft) as string[]);
+  const before =
+    edit || independent
+      ? cur.messages.slice(
+          0,
+          cur.messages.findIndex((m) => m.id === (edit || independent)),
+        )
+      : cur.messages;
+  const targets = route(draft, before, note, cur.continueLast !== false) as string[];
+  const trigger = showTags ? completion(draft, cursor) : null;
+  const choices = suggestions(trigger, paths) as string[];
+  function complete(item: string) {
+    if (!trigger) return;
+    const end = trigger.from + item.length + 1;
+    D(draft.slice(0, trigger.from) + item + ' ' + draft.slice(trigger.to).replace(/^ /, ''));
+    T(false);
+    setChoice(0);
+    requestAnimationFrame(() => {
+      input.current?.focus();
+      input.current?.setSelectionRange(end, end);
+    });
+  }
+  function suggest(text: string, pos: number) {
+    setCursor(pos);
+    setChoice(0);
+    const t = completion(text, pos);
+    T(!!t && !note);
+    if (t?.kind === '#' && project?.root && (!paths.length || !t.query))
+      api('paths', { room: active }).then(setPaths).catch(fail);
+  }
+  function decision(m?: Obj) {
+    open('Decision', { text: m?.text || '', id: m?.id, project: !!project });
+  }
+  function opinion(m: Obj) {
+    const original = m.by === 'user' ? m : cur.messages.find((x) => x.id === m.parent);
+    if (!original) return;
+    open('Second opinion', {
+      id: original.id,
+      provider: providers.find((k) => k !== m.by),
+      text: original.text.replace(/@(chatgpt|codex|claude|gemini|all)\b/gi, '').trim(),
+      files: original.files || [],
+    });
+  }
+  const activeTarget = targets.length === 1 && !recipients(draft).length && !note;
+  const action = (type: string, p: Obj = {}) => api(type, { room: active, ...p });
+  const quick = (type: string, p: Obj = {}) =>
+    act(async () => {
+      await action(type, p);
+      close();
+    });
+  const compact = (provider?: string) =>
+    act(async () => open('Compact history', await action('summary', { provider })));
+  const inspectChanges = (id: string) =>
+    act(async () => open('Review changes', { id, ...(await action('patch', { id })) }));
+  const estimate = (cur.estimated || 0) + Math.ceil(draft.length / 4);
+  const contextOptions = () =>
+    open('Conversation', {
+      autoCompact: cur.autoCompact !== false,
+      continueLast: cur.continueLast !== false,
+      persistent: !!cur.persistent,
+      budget: cur.budget || 70000,
+    });
+
   const author = (by: string) => labels[by] || (by === 'tool' ? 'Tool result' : settings.name || 'You');
   const tag = (id: string) => {
     N(false);
@@ -370,7 +454,7 @@ function App() {
     if (id === 'all') {
       s = s.replace(/@(claude|gemini|codex|chatgpt|all)\b\s*/gi, '');
       if (targets.length !== 3) s = '@all ' + s;
-    } else if (targets.includes(id)) {
+    } else if (!activeTarget && targets.includes(id)) {
       if (targets.length === 3)
         s =
           targets
@@ -383,9 +467,28 @@ function App() {
     T(false);
     input.current?.focus();
   };
-  const payload = { room: active, text: draft, files, mode, note, blind, quote: quote?.id, edit, once };
+  const payload = {
+    expected: targets,
+    access,
+    delegation,
+    independent,
+    review,
+    room: active,
+    text: draft,
+    files,
+    mode,
+    note,
+    blind,
+    quote: quote?.id,
+    edit,
+    once,
+  };
   async function send(extra?: Obj) {
     if (cur.busy || sending || cur.id !== active) return;
+    if (!extra && targets.length && access !== 'discuss') {
+      open('Native workspace', {});
+      return;
+    }
     Y(true);
     Z('');
     try {
@@ -670,7 +773,12 @@ function App() {
                             .join(' / ')}
                         </small>
                       )}
+                      {m.pinned && <span className="flag">Pinned</span>}
+                      {m.independent && <span className="flag">Independent</span>}
                       <div className="actions">
+                        <IconButton title="Message options" click={() => open('Message options', m)}>
+                          <MoreHorizontal />
+                        </IconButton>
                         <IconButton
                           title="Reply"
                           click={() => {
@@ -693,10 +801,11 @@ function App() {
                             <IconButton
                               title="Edit and replace last turn"
                               click={() => {
+                                reset();
                                 N(!!m.note);
                                 D(m.text);
                                 B(m.id);
-                                F(m.files || []);
+                                F((m.files || []).filter((f: Obj) => !f.ref));
                                 O(m.mode);
                                 H(m.blind);
                                 U(undefined);
@@ -739,6 +848,47 @@ function App() {
                         <Markup text={m.request ? m.text.split('```meetup')[0] : m.text} />
                       </div>
                     )}
+                    {m.activity?.length > 0 && (
+                      <details className="activity">
+                        <summary>Activity ({m.activity.length})</summary>
+                        <pre>{m.activity.join('\n')}</pre>
+                      </details>
+                    )}
+                    {m.patch && (
+                      <div className="pills">
+                        <button
+                          disabled={cur.busy || m.patch.state === 'undone'}
+                          onClick={() => inspectChanges(m.id)}
+                        >
+                          {m.patch.state === 'pending'
+                            ? 'Review changes'
+                            : m.patch.state === 'applied'
+                              ? 'Review undo'
+                              : 'Undone'}{' '}
+                          ({m.patch.files.length})
+                        </button>
+                        <button
+                          onClick={() => {
+                            setReview(m.id);
+                            setAccess('discuss');
+                            input.current?.focus();
+                          }}
+                        >
+                          Attach diff for review
+                        </button>
+                        {m.patch.state === 'pending' && (
+                          <button onClick={() => open('Run checks', { id: m.id, command: 'node' })}>
+                            Run checks
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    {m.suggestion && (
+                      <button className="quiet" onClick={() => open('Save memory', { text: m.suggestion })}>
+                        <Bookmark />
+                        Review memory suggestion
+                      </button>
+                    )}
                     {m.request && (
                       <button
                         className="secondary"
@@ -766,6 +916,7 @@ function App() {
                         onClick={() => {
                           const original = visible.find((x) => x.id === m.parent);
                           if (original) {
+                            reset();
                             N(false);
                             D(
                               '@' +
@@ -773,7 +924,7 @@ function App() {
                                 ' ' +
                                 original.text.replace(/@(chatgpt|codex|gemini|claude|all)\b/gi, '').trim(),
                             );
-                            F(original.files || []);
+                            F((original.files || []).filter((file: Obj) => !file.ref));
                             H(!!original.blind);
                             input.current?.focus();
                           }
@@ -818,18 +969,35 @@ function App() {
                 ))}
               </div>
             )}
-            {showTags && (
-              <div className="picker">
-                {[...providers, 'all'].map((id) => (
+            {(independent || review) && (
+              <div className="quote">
+                {independent
+                  ? 'Independent reply using history before the question'
+                  : 'Proposed diff attached for review'}
+                <IconButton
+                  title="Remove"
+                  click={() => {
+                    setIndependent('');
+                    setReview('');
+                  }}
+                >
+                  <X />
+                </IconButton>
+              </div>
+            )}
+            {choices.length > 0 && (
+              <div className="picker" role="listbox" aria-label="Suggestions">
+                {choices.map((item, i) => (
                   <button
-                    key={id}
-                    onClick={() => {
-                      D(draft.replace(/(^|\s)@[\w]*$/, '$1@' + id + ' '));
-                      T(false);
-                      input.current?.focus();
-                    }}
+                    key={item}
+                    role="option"
+                    aria-selected={i === choice}
+                    className={i === choice ? 'selected' : ''}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => complete(item)}
                   >
-                    @{id}
+                    {item}
+                    {i === choice && <kbd>Tab</kbd>}
                   </button>
                 ))}
               </div>
@@ -851,9 +1019,29 @@ function App() {
               }}
               onChange={(e) => {
                 D(e.target.value);
-                T(!note && /(^|\s)@$/.test(e.target.value));
+                suggest(e.target.value, e.target.selectionStart);
               }}
+              onBlur={() => T(false)}
+              onClick={(e) => suggest(draft, e.currentTarget.selectionStart)}
               onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing) return;
+                if (choices.length) {
+                  if (e.key === 'Tab' && !e.shiftKey) {
+                    e.preventDefault();
+                    complete(choices[choice] || choices[0]);
+                    return;
+                  }
+                  if (['ArrowUp', 'ArrowDown'].includes(e.key)) {
+                    e.preventDefault();
+                    setChoice((choice + (e.key === 'ArrowUp' ? -1 : 1) + choices.length) % choices.length);
+                    return;
+                  }
+                  if (e.key === 'Escape') {
+                    T(false);
+                    return;
+                  }
+                  if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) T(false);
+                }
                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
                   if (draft.trim() || files.length) send();
@@ -879,6 +1067,8 @@ function App() {
                 click={() => {
                   N(false);
                   D(draft + (draft.endsWith('@') ? '' : ' @'));
+                  setCursor(draft.length + (draft.endsWith('@') ? 0 : 2));
+                  setChoice(0);
                   T(true);
                   input.current?.focus();
                 }}
@@ -897,8 +1087,22 @@ function App() {
               <span className="divider" />
               <button className={'quiet ' + (blind ? 'violet' : '')} onClick={() => H(!blind)}>
                 <Layers3 />
-                {blind ? 'No history' : 'Full history'}
+                {blind ? 'No history' : cur.compact ? 'Compacted' : 'Full history'}
               </button>
+              {project?.root && (
+                <select
+                  aria-label="Workspace mode"
+                  value={access}
+                  onChange={(e) => {
+                    setAccess(e.target.value);
+                    setDelegation(false);
+                  }}
+                >
+                  <option value="discuss">Discuss</option>
+                  <option value="plan">Plan</option>
+                  {project.write && <option value="build">Build</option>}
+                </select>
+              )}
               {targets.length > 1 && (
                 <select aria-label="Reply mode" value={mode} onChange={(e) => O(e.target.value)}>
                   <option value="parallel">Independent</option>
@@ -933,13 +1137,28 @@ function App() {
             </div>
           </div>
           <div className="hint">
-            {note
-              ? 'Silent note. Mentions will be ignored.'
-              : targets.length
-                ? 'Reply from ' + targets.map(author).join(', ')
-                : draft || files.length
-                  ? 'Note only. Nobody will reply.'
-                  : 'Only tagged teammates reply.'}
+            <button className="quiet" onClick={contextOptions} title="Conversation settings">
+              ~{estimate.toLocaleString()} tokens{cur.compact ? ' / compacted' : ''} <ChevronDown />
+            </button>
+            <span>
+              {note
+                ? 'Silent note. Mentions will be ignored.'
+                : targets.length
+                  ? (activeTarget ? 'Continuing with ' : 'Reply from ') +
+                    targets.map(author).join(', ') +
+                    (targets.length === 1
+                      ? ' / ' +
+                        ((once?.models?.[targets[0]] ?? settings.models[targets[0]]) ||
+                          (targets[0] === 'gemini' ? 'gemini-4-neon-medium' : 'CLI default'))
+                      : '')
+                  : draft || files.length
+                    ? 'Note only. Nobody will reply.'
+                    : 'Tag a teammate to start.'}
+            </span>
+            <button className="quiet" onClick={() => open('Decisions')}>
+              <BookOpen />
+              Decisions
+            </button>
           </div>
         </div>
       </main>
@@ -959,6 +1178,271 @@ function App() {
               </IconButton>
             </div>
             <div className="fields">
+              {modal === 'Message options' && (
+                <>
+                  <button className="row" disabled={cur.busy} onClick={() => quick('pin', { id: form.id })}>
+                    <Bookmark />
+                    {form.pinned ? 'Unpin' : 'Pin verbatim'}
+                  </button>
+                  <button
+                    className="row"
+                    disabled={cur.busy}
+                    onClick={() => act(async () => select((await action('branch', { id: form.id })).id))}
+                  >
+                    <CornerDownRight />
+                    Branch from here
+                  </button>
+                  {(form.by === 'user' || form.parent) && (
+                    <button className="row" onClick={() => opinion(form)}>
+                      <UsersRound />
+                      Ask independently
+                    </button>
+                  )}
+                  <button className="row" onClick={() => decision(form)}>
+                    <BookOpen />
+                    Record a decision
+                  </button>
+                  <button
+                    className="row"
+                    onClick={() => open('Save memory', { text: form.text, project: !!project })}
+                  >
+                    <Brain />
+                    Save to memory
+                  </button>
+                  {cur.parentRoom && (
+                    <button className="row" onClick={() => open('Return to parent', { text: form.text })}>
+                      Send a note to parent chat
+                    </button>
+                  )}
+                </>
+              )}
+              {modal === 'Second opinion' && (
+                <>
+                  <p>
+                    The new participant gets the context before this question and the original files. Later
+                    replies are excluded. Edit the question before sending.
+                  </p>
+                  <div className="tabs">
+                    {providers.map((id) => (
+                      <button
+                        key={id}
+                        className={form.provider === id ? 'selected' : ''}
+                        onClick={() => editField('provider', id)}
+                      >
+                        {author(id)}
+                      </button>
+                    ))}
+                  </div>
+                  {field('text', 'Question', 6)}
+                </>
+              )}
+              {modal === 'Conversation' && (
+                <>
+                  <p>
+                    About {estimate.toLocaleString()} text tokens before session reuse. Image, client and tool
+                    costs vary. The budget is an estimate, not a provider limit.
+                  </p>
+                  <progress max={form.budget || 70000} value={estimate} />
+                  {field('budget', 'Context budget in tokens (8,000 to 85,000)', 0, '70000', 'number')}
+                  <label className="toggle">
+                    <input
+                      type="checkbox"
+                      checked={form.continueLast}
+                      onChange={(e) => editField('continueLast', e.target.checked)}
+                    />
+                    Continue with the last individual
+                  </label>
+                  <label className="toggle">
+                    <input
+                      type="checkbox"
+                      checked={form.autoCompact}
+                      onChange={(e) => editField('autoCompact', e.target.checked)}
+                    />
+                    Compact older text locally at about 80% of budget
+                  </label>
+                  <p>
+                    Local excerpts can miss details. Pins and recent messages stay intact. Older files stay in
+                    the original chat.
+                  </p>
+                  {cur.compact && (
+                    <details>
+                      <summary>Current summary</summary>
+                      <pre>{cur.compact.text}</pre>
+                      <button className="secondary" onClick={() => quick('summary', { clear: true })}>
+                        Restore full history
+                      </button>
+                    </details>
+                  )}
+                  <button className="secondary" disabled={working || cur.busy} onClick={() => compact()}>
+                    Compact now
+                  </button>
+                  <label className="toggle">
+                    <input
+                      type="checkbox"
+                      checked={form.persistent}
+                      onChange={(e) => editField('persistent', e.target.checked)}
+                    />
+                    Reuse provider sessions for discussion
+                  </label>
+                  <p>
+                    Each CLI may retain history outside Meetup. New models, changed context, branches and
+                    blind questions start fresh.
+                  </p>
+                  {form.persistent && (
+                    <label className="toggle">
+                      <input
+                        type="checkbox"
+                        checked={!!form.reset}
+                        onChange={(e) => editField('reset', e.target.checked)}
+                      />
+                      Start fresh sessions on save
+                    </label>
+                  )}
+                  {cur.parentRoom && (
+                    <button className="secondary" onClick={() => select(cur.parentRoom!)}>
+                      Open parent chat
+                    </button>
+                  )}
+                  {project?.root && (
+                    <>
+                      <button
+                        className="secondary"
+                        onClick={() => act(async () => open('Git review', await action('gitReview')))}
+                      >
+                        Preview tracked Git changes
+                      </button>
+                      {project.write && (
+                        <button className="secondary" onClick={() => open('Run checks', { command: 'node' })}>
+                          Run project checks
+                        </button>
+                      )}
+                    </>
+                  )}
+                </>
+              )}
+              {modal === 'Compact history' && (
+                <>
+                  <p>
+                    Edit these local excerpts or ask a participant to summarise older text. Model summaries
+                    use your quota. The original chat remains available.
+                  </p>
+                  <div className="tabs">
+                    {providers.map((id) => (
+                      <button key={id} disabled={working} onClick={() => compact(id)}>
+                        {author(id)}
+                      </button>
+                    ))}
+                  </div>
+                  {field('text', 'Summary', 12)}
+                </>
+              )}
+              {modal === 'Decisions' && (
+                <>
+                  <button className="secondary" onClick={() => decision()}>
+                    New decision
+                  </button>
+                  {[
+                    ...(project?.decisions || []).map((d: Obj) => ({ ...d, project: true })),
+                    ...(cur.decisions || []),
+                  ].map((d: Obj) => (
+                    <button
+                      key={d.id}
+                      className="row entry"
+                      onClick={() => open('Decision', { text: d.text, decision: d.id, project: !!d.project })}
+                    >
+                      <small>{d.project ? 'Project' : 'Chat'}</small>
+                      {d.text}
+                    </button>
+                  ))}
+                  <p>Only approved entries are included in future prompts. Click a decision to edit it.</p>
+                </>
+              )}
+              {['Decision', 'Save memory', 'Return to parent'].includes(modal) && (
+                <>
+                  {field(
+                    'text',
+                    modal === 'Decision'
+                      ? 'Decision and rationale'
+                      : modal === 'Save memory'
+                        ? 'Memory to share'
+                        : 'Note for the parent conversation',
+                    8,
+                  )}
+                  {project && modal !== 'Return to parent' && !form.decision && (
+                    <label className="toggle">
+                      <input
+                        type="checkbox"
+                        checked={!!form.project}
+                        onChange={(e) => editField('project', e.target.checked)}
+                      />
+                      Project only (otherwise {modal === 'Decision' ? 'this chat' : 'all chats'})
+                    </label>
+                  )}
+                </>
+              )}
+              {modal === 'Native workspace' && (
+                <>
+                  <h3>
+                    {access === 'plan' ? 'Inspect' : 'Propose edits to'} {project?.title}
+                  </h3>
+                  <p>
+                    {targets.map(author).join(', ')} will receive a temporary copy of eligible project text
+                    files. This can share source and sensitive content with providers. Only use a trusted
+                    folder.
+                  </p>
+                  <p>
+                    Native tools run under each client's restrictions. A copy is not a virtual machine. Codex
+                    can run sandboxed commands. Original file edits require a separate review.
+                  </p>
+                  <label className="toggle">
+                    <input
+                      type="checkbox"
+                      checked={delegation}
+                      onChange={(e) => setDelegation(e.target.checked)}
+                    />
+                    Allow native subagents for this task where supported
+                  </label>
+                  <p>Subagents may use additional quota. This permission ends after this message.</p>
+                </>
+              )}
+              {modal === 'Review changes' && (
+                <>
+                  <p>
+                    {form.reverse
+                      ? 'Restore prior contents and remove files created by this patch?'
+                      : 'Apply these changes to the original project?'}{' '}
+                    Meetup checks every affected file against the checkpoint.
+                  </p>
+                  <pre>{form.diff}</pre>
+                </>
+              )}
+              {modal === 'Git review' && (
+                <>
+                  <p>
+                    Review this tracked diff before sharing it. Check for credentials. It will be attached to
+                    your draft.
+                  </p>
+                  <pre>{form.text}</pre>
+                </>
+              )}
+              {modal === 'Run checks' && (
+                <>
+                  <p>
+                    Run trusted tests on a temporary text copy {form.id ? 'with the proposed diff' : ''}. The
+                    macOS sandbox blocks network access. Installed project dependencies are excluded. The
+                    output will be added to this chat.
+                  </p>
+                  <select
+                    aria-label="Test command"
+                    value={form.command}
+                    onChange={(e) => editField('command', e.target.value)}
+                  >
+                    <option value="node">node --test</option>
+                    <option value="npm">npm test --offline</option>
+                    <option value="python">python3 -m unittest discover</option>
+                  </select>
+                </>
+              )}
               {modal === 'Project' && (
                 <>
                   {field('title', 'Project name', 0, 'Project name')}
@@ -980,6 +1464,24 @@ function App() {
                   {connections.length > 0 && (
                     <>
                       <h3>Connected servers</h3>
+                      <p>Allow requests from these participants. Each action still needs your approval.</p>
+                      {providers.map((id) => (
+                        <label className="toggle" key={id}>
+                          <input
+                            type="checkbox"
+                            checked={(form.mcpParticipants || providers).includes(id)}
+                            onChange={(e) =>
+                              editField(
+                                'mcpParticipants',
+                                e.target.checked
+                                  ? [...(form.mcpParticipants || []), id]
+                                  : (form.mcpParticipants || providers).filter((x: string) => x !== id),
+                              )
+                            }
+                          />
+                          {author(id)}
+                        </label>
+                      ))}
                       {connections.map((c) => (
                         <label className="toggle" key={c.id}>
                           <input
@@ -1092,6 +1594,7 @@ function App() {
                         await api('send', {
                           room: active,
                           text: 'Memory export from ' + labels[source],
+                          note: true,
                           files: [{ name: source + '-memory.txt', text: form.imports[source] }],
                         });
                         close();
@@ -1140,7 +1643,7 @@ function App() {
                     {form.temporary
                       ? 'Applies to the next tagged message in this chat. A note will not use it.'
                       : 'These choices apply to future messages in all chats.'}{' '}
-                    Only tagged teammates reply.
+                    Follow-ups go to the last individual unless you choose a silent note.
                   </p>
                   {providers.map((id) => (
                     <div className="model" key={id}>
@@ -1290,6 +1793,7 @@ function App() {
                     {form.targets.length
                       ? 'Preview for ' + author(form.targets[0])
                       : 'No recipients. Sample context for ChatGPT.'}{' '}
+                    {form.resumed ? 'Resuming a client session. Earlier context stays with the client. ' : ''}{' '}
                     Models receive images separately. CLI settings may add further instructions.
                   </p>
                   <pre>{form.prompt}</pre>
@@ -1310,13 +1814,41 @@ function App() {
               <button className="secondary" onClick={close}>
                 {['Connections', 'Context'].includes(modal) ? 'Close' : 'Cancel'}
               </button>
-              {!['Context', 'Connections'].includes(modal) && (
+              {!['Context', 'Connections', 'Decisions', 'Message options'].includes(modal) && (
                 <button
                   className="primary"
                   disabled={working}
                   onClick={() =>
                     act(async () => {
-                      if (modal === 'Project') {
+                      if (modal === 'Conversation') await action('preferences', form);
+                      else if (modal === 'Compact history') await action('summary', form);
+                      else if (modal === 'Decision') await action('decision', form);
+                      else if (modal === 'Save memory') await action('memory', form);
+                      else if (modal === 'Return to parent') select((await action('return', form)).id);
+                      else if (modal === 'Second opinion') {
+                        reset();
+                        setIndependent(form.id);
+                        F(form.files);
+                        D('@' + form.provider + ' ' + form.text);
+                        close();
+                        input.current?.focus();
+                        return;
+                      } else if (modal === 'Native workspace') {
+                        close();
+                        await send({ ...payload, nativeConfirmed: true });
+                        return;
+                      } else if (modal === 'Review changes')
+                        await action('patch', { id: form.id, confirm: true, reverse: form.reverse });
+                      else if (modal === 'Run checks') {
+                        close();
+                        await action('check', form);
+                        return;
+                      } else if (modal === 'Git review') {
+                        F([...files, form]);
+                        close();
+                        input.current?.focus();
+                        return;
+                      } else if (modal === 'Project') {
                         const p = await api('project', { project: form });
                         if (!form.id) {
                           const n = await api('new', { project: p.id });
@@ -1357,13 +1889,31 @@ function App() {
                 >
                   {working
                     ? 'Saving...'
-                    : modal === 'Review action'
-                      ? 'Approve once'
-                      : modal === 'Project' && !form.id
-                        ? 'Create project'
-                        : modal === 'Models' && form.temporary
-                          ? 'Use once'
-                          : 'Save changes'}
+                    : modal === 'Native workspace'
+                      ? 'Start ' + access
+                      : modal === 'Review changes'
+                        ? form.reverse
+                          ? 'Undo changes'
+                          : 'Apply changes'
+                        : modal === 'Decision'
+                          ? 'Approve decision'
+                          : modal === 'Second opinion'
+                            ? 'Prepare draft'
+                            : modal === 'Run checks'
+                              ? 'Run checks'
+                              : modal === 'Return to parent'
+                                ? 'Post note'
+                                : modal === 'Git review'
+                                  ? 'Attach diff'
+                                  : modal === 'Compact history'
+                                    ? 'Use summary'
+                                    : modal === 'Review action'
+                                      ? 'Approve once'
+                                      : modal === 'Project' && !form.id
+                                        ? 'Create project'
+                                        : modal === 'Models' && form.temporary
+                                          ? 'Use once'
+                                          : 'Save changes'}
                 </button>
               )}
             </div>

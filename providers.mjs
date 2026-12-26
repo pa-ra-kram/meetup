@@ -1,14 +1,14 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { join } from 'node:path';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 
 export const data = process.env.MEETUP_HOME || join(homedir(), 'Library/Application Support/Meetup');
 export const bins = {
   chatgpt: process.env.MEETUP_CODEX || 'codex',
   claude: process.env.MEETUP_CLAUDE || 'claude',
-  gemini: process.env.MEETUP_AGY || join(data, 'bin/agy'),
+  gemini: process.env.MEETUP_AGY || (existsSync(join(data, 'bin/agy')) ? join(data, 'bin/agy') : 'agy'),
 };
 export function baseEnv() {
   return Object.fromEntries(
@@ -19,14 +19,14 @@ export function baseEnv() {
 }
 function failure(id, details) {
   if (/eligibility|verify your account/i.test(details))
-    return 'Google needs verification. Run "~/Library/Application Support/Meetup/bin/agy" usage in Terminal (replace ~ with your home directory).';
+    return 'Google needs verification. Run the Antigravity CLI usage command in Terminal.';
   if (/quota|rate.?limit|usage.?limit|429/i.test(details)) return 'Provider usage limit reached. Try later.';
   if (/auth|sign in|log in|login|401|not signed/i.test(details))
     return (
       'Sign in with ' +
       {
         claude: 'claude auth login',
-        gemini: '"$HOME/Library/Application Support/Meetup/bin/agy" login',
+        gemini: 'the Antigravity CLI login command',
         chatgpt: 'codex login',
       }[id] +
       ' in Terminal.'
@@ -65,11 +65,17 @@ export function decode(id, e) {
 export function selectedModel(id, settings) {
   return settings.models[id]?.trim() || (id === 'gemini' ? 'gemini-4-neon-medium' : '');
 }
-export async function run(id, prompt, settings, images, signal, update) {
-  const folder = mkdtempSync(join(data, 'work/session-'));
+export async function run(id, prompt, settings, images, signal, update, runtime = {}) {
+  const { persistent, resume, mode = 'discuss', delegation, activity } = runtime;
+  const native = mode !== 'discuss',
+    build = mode === 'build';
+  const folder =
+    runtime.dir || (persistent ? join(data, 'work', persistent) : mkdtempSync(join(data, 'work/session-')));
+  mkdirSync(folder, { recursive: true });
+  const imageDir = images.length ? mkdtempSync(join(folder, '.images-')) : folder;
   try {
     const paths = images.map(({ mime, image }, i) => {
-      const f = join(folder, i + '.' + mime.split('/')[1]);
+      const f = join(imageDir, i + '.' + mime.split('/')[1]);
       writeFileSync(f, Buffer.from(image, 'base64'));
       return f;
     });
@@ -79,16 +85,12 @@ export async function run(id, prompt, settings, images, signal, update) {
       args = [
         'exec',
         '--ignore-user-config',
-        '--no-read-memories',
-        '--no-subagents',
+        ...(resume ? [] : ['--no-read-memories', delegation ? '--subagents' : '--no-subagents']),
         '--skip-git-repo-check',
-        '--ephemeral',
+        ...(persistent ? [] : ['--ephemeral']),
         '--sandbox',
-        'read-only',
-        '--disable',
-        'shell_tool',
-        '--disable',
-        'unified_exec',
+        build ? 'workspace-write' : 'read-only',
+        ...(native ? [] : ['--disable', 'shell_tool', '--disable', 'unified_exec']),
         '--disable',
         'apps',
         '--web-search',
@@ -101,10 +103,19 @@ export async function run(id, prompt, settings, images, signal, update) {
         '-p',
         '--restricted',
         '--tools',
-        '',
+        native
+          ? [
+              'Read',
+              'Glob',
+              'Grep',
+              ...(build ? ['Edit', 'Write'] : []),
+              ...(delegation ? ['Agent'] : []),
+            ].join(',')
+          : '',
+        ...(native ? ['--permission-mode', build ? 'acceptEdits' : 'plan'] : []),
         '--strict-mcp-config',
         '--disable-slash-commands',
-        '--no-session-persistence',
+        ...(persistent ? [] : ['--no-session-persistence']),
         '--output-format',
         'stream-json',
         '--verbose',
@@ -133,13 +144,15 @@ export async function run(id, prompt, settings, images, signal, update) {
         '--output-format',
         'stream-json',
         '--mode',
-        'plan',
+        build ? 'accept-edits' : 'plan',
         '--sandbox',
         '--disable-slash-commands',
         '--settings',
         JSON.stringify({
           permissions: {
-            deny: ['run_command', 'write_to_file', 'replace_file_content', 'multi_replace_file_content'],
+            deny: build
+              ? ['run_command']
+              : ['run_command', 'write_to_file', 'replace_file_content', 'multi_replace_file_content'],
           },
         }),
       ];
@@ -157,6 +170,10 @@ export async function run(id, prompt, settings, images, signal, update) {
     const model = selectedModel(id, settings);
     if (model) args.push('--model', model);
     if (settings.effort?.[id]) args.push('--effort', settings.effort[id]);
+    if (resume) {
+      if (id === 'chatgpt') args.push('resume', resume);
+      else args.push(id === 'claude' ? '--resume' : '--conversation', resume);
+    }
     if (id === 'chatgpt') args.push('-');
     const p = spawn(bins[id], args, { cwd: folder, env: baseEnv(), detached: true });
     const kill = () => {
@@ -165,9 +182,10 @@ export async function run(id, prompt, settings, images, signal, update) {
           process.kill(-p.pid, 'SIGKILL');
         } catch {}
     };
-    const timer = setTimeout(kill, 300000);
+    const timer = setTimeout(kill, native ? 900000 : 300000);
     signal.addEventListener('abort', kill, { once: true });
     if (signal.aborted) kill();
+    let session;
     let answer = '',
       error = '',
       details = '',
@@ -184,7 +202,39 @@ export async function run(id, prompt, settings, images, signal, update) {
       const reader = createInterface({ input: p.stdout });
       reader.on('line', (line) => {
         try {
-          const event = decode(id, JSON.parse(line));
+          const raw = JSON.parse(line);
+          const key =
+            id === 'chatgpt'
+              ? raw.thread_id
+              : id === 'claude'
+                ? raw.session_id
+                : raw.result?.conversation_id || raw.conversation_id;
+          if (persistent && typeof key === 'string' && /^[a-zA-Z0-9_-]{8,128}$/.test(key)) session = key;
+          if (activity) {
+            if (
+              raw.item?.type &&
+              ['command_execution', 'file_change', 'collab_tool_call', 'mcp_tool_call'].includes(
+                raw.item.type,
+              )
+            )
+              activity(
+                [raw.item.type, raw.item.tool, raw.item.command, raw.item.status]
+                  .filter(Boolean)
+                  .join(' ')
+                  .slice(0, 300),
+              );
+            if (raw.type === 'assistant')
+              for (const t of raw.message?.content || [])
+                if (t.type === 'tool_use')
+                  activity(
+                    [t.name, t.input?.description, t.input?.file_path]
+                      .filter(Boolean)
+                      .join(' ')
+                      .slice(0, 300),
+                  );
+            if (raw.step_update?.tool_name) activity(raw.step_update.tool_name);
+          }
+          const event = decode(id, raw);
           if (event.error) error = String(event.error);
           if (event.usage) usage = event.usage;
           const s = event.delta ? answer + event.delta : event.text;
@@ -198,13 +248,14 @@ export async function run(id, prompt, settings, images, signal, update) {
       const code = await exit;
       if (signal.aborted) throw Error('Stopped');
       if (code !== 0 || !answer.trim()) throw Error(failure(id, error || details));
-      return { text: answer, usage };
+      return { text: answer, usage, session };
     } finally {
       clearTimeout(timer);
       signal.removeEventListener('abort', kill);
     }
   } finally {
-    rmSync(folder, { recursive: true, force: true });
+    if (images.length) rmSync(imageDir, { recursive: true, force: true });
+    if (!runtime.dir && !persistent) rmSync(folder, { recursive: true, force: true });
   }
 }
 

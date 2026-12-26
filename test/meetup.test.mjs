@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { recipients, defaults, requestFrom, promptFor } from '../core.mjs';
 import { randomInt } from 'node:crypto';
 
-const tmp = fs.mkdtempSync(join(tmpdir(), 'meetup-test-'));
+const tmp = fs.mkdtempSync(join(fs.realpathSync(tmpdir()), 'meetup-test-'));
 process.env.MEETUP_HOME = join(tmp, 'data');
 const { start } = await import('../server.mjs');
 const { fileAction, catalog, mcp } = await import('../tools.mjs');
@@ -16,12 +16,20 @@ const port = randomInt(40000, 50000),
 let server, room;
 const calls = [];
 const fixture = '```meetup\n{"tool":"files.write","args":{"path":"note.txt","content":"New version"}}\n```';
-async function fake(id, prompt, settings, images, signal, update) {
-  calls.push({ id, prompt, settings });
+async function fake(id, prompt, settings, images, signal, update, runtime = {}) {
+  calls.push({ id, prompt, settings, runtime });
+  if (runtime.mode === 'build') {
+    fs.writeFileSync(join(runtime.dir, 'note.txt'), 'Proposed');
+    fs.mkdirSync(join(runtime.dir, 'new-dir'));
+    fs.writeFileSync(join(runtime.dir, 'new-dir/created.txt'), 'New file');
+    runtime.activity('Edited two files');
+  }
+
   if (prompt.endsWith('WAIT"}'))
     await new Promise((res, rej) => signal.addEventListener('abort', () => rej(Error('stopped'))));
   if (prompt.endsWith('WRITE"}')) return { text: fixture };
   if (prompt.endsWith('FAIL"}')) throw Error('Unavailable');
+  if (runtime.persistent) return { text: 'Saved reply', session: 'fixture-123' };
   update('Thinking');
   return { text: 'From ' + id + ' @claude' };
 }
@@ -104,7 +112,7 @@ test('provider failure, cancellation, restart and editing preserve history', asy
   await api('stop');
   const r = await api('chat');
   assert.equal(r.messages.at(-1).status, 'stopped');
-  await api('send', { edit: r.messages.at(-2).id, text: 'replacement' });
+  await api('send', { edit: r.messages.at(-2).id, text: 'replacement', note: true });
   await shutdown();
   await launch();
   assert.equal((await api('chat')).messages.at(-1).text, 'replacement');
@@ -245,4 +253,166 @@ test('a single turn can change the selected models without altering defaults or 
     api('send', { text: '@claude', once: { models: { claude: '--flag' } } }),
     /valid model/,
   );
+});
+
+test('complete a partial mention and route only unambiguous follow-ups', async () => {
+  const { completion, suggestions } = await import('../core.mjs');
+  const trigger = completion('Now @cl more', 7);
+  assert.deepEqual(suggestions(trigger), ['@claude']);
+  assert.equal(completion('dev@cl', 6), null);
+  assert.deepEqual(suggestions(completion('#te', 3), ['test.js', 'main.js']), ['#test.js']);
+  room = (await api('new')).id;
+  const send = async (text, opts = {}) => (await api('send', { text, ...opts })).targets;
+  assert.deepEqual(await send('unaddressed'), []);
+  assert.deepEqual(await send('@gemini first'), ['gemini']);
+  assert.deepEqual(await send('next'), ['gemini']);
+  assert.deepEqual(await send('legacy draft', { note: false }), []);
+  assert.deepEqual(await send('@cl'), []);
+  assert.deepEqual(await send('@claude', { note: true }), []);
+  assert.deepEqual(await send('more'), ['gemini']);
+  await assert.rejects(send('changed', { expected: ['chatgpt'] }), /Recipient changed/);
+  await send('@all compare');
+  assert.deepEqual(await send('next'), []);
+  await api('preferences', { continueLast: false });
+  await send('@claude');
+  assert.deepEqual(await send('strict'), []);
+});
+
+test('reuse sessions only with matching context and include missed messages', async () => {
+  room = (await api('new')).id;
+  await api('preferences', { persistent: true });
+  await api('send', { text: '@chatgpt first-question' });
+  await api('send', { text: '@gemini missed-turn' });
+  await api('send', { text: '@chatgpt back' });
+  assert.equal(calls.at(-1).runtime.resume, 'fixture-123');
+  assert.match(calls.at(-1).prompt, /missed-turn/);
+  assert.doesNotMatch(calls.at(-1).prompt, /first-question/);
+  await api('send', { text: 'FAIL' });
+  await api('send', { text: 'retry' });
+  assert.equal(calls.at(-1).runtime.resume, undefined);
+  assert.match(calls.at(-1).prompt, /first-question/);
+  await api('send', { text: 'blind', blind: true });
+  assert.equal(calls.at(-1).runtime.resume, undefined);
+  assert.doesNotMatch(calls.at(-1).prompt, /first-question/);
+  await api('send', { text: 'different model', once: { models: { chatgpt: 'another' } } });
+  assert.equal(calls.at(-1).runtime.resume, undefined);
+});
+
+test('manual and automatic compression preserve pins and original history', async () => {
+  room = (await api('new')).id;
+  for (const s of ['important', 'old detail', 'recent1', 'recent2', 'recent3'])
+    await api('send', { text: s });
+  const history = (await api('chat')).messages;
+  await api('pin', { id: history[0].id });
+  const draft = await api('summary');
+  await api('summary', { ...draft, text: 'short summary' });
+  const preview = async () => (await api('context', { text: '@claude' })).prompt;
+  for (const text of ['important', 'short summary', 'recent3']) assert.ok((await preview()).includes(text));
+  assert.doesNotMatch(await preview(), /old detail/);
+  await api('summary', { clear: true });
+  assert.match(await preview(), /old detail/);
+  await api('preferences', { budget: 8000 });
+  await api('send', { text: 'L'.repeat(30000), note: true });
+  const ctx = await preview();
+  assert.match(ctx, /Automatic excerpts/);
+  await api('send', { text: '@claude' });
+  assert.equal(calls.at(-1).prompt, ctx);
+  assert.equal((await api('chat')).messages.length, 8);
+});
+
+test('independent opinions, approved decisions, branches and parent notes', async () => {
+  room = (await api('new')).id;
+  await api('send', { text: 'before-question' });
+  await api('send', { text: '@chatgpt original' });
+  const question = (await api('chat')).messages.at(-2);
+  await api('send', { text: 'later-opinion' });
+  await api('send', { text: '@claude original', independent: question.id });
+  assert.match(calls.at(-1).prompt, /before-question/);
+  assert.doesNotMatch(calls.at(-1).prompt, /later-opinion|From chatgpt/);
+  await api('decision', { text: 'settled-choice' });
+  await api('memory', { text: 'approved preference' });
+  const branch = (await api('branch', { id: question.id })).id;
+  const ctx = (await api('context', { room: branch, text: '@gemini' })).prompt;
+  assert.match(ctx, /settled-choice/);
+  assert.match(ctx, /approved preference/);
+  assert.doesNotMatch(ctx, /later-opinion/);
+  const n = calls.length;
+  await api('return', { room: branch, text: '@all branch result' });
+  assert.equal(calls.length, n);
+  assert.match((await api('chat')).messages.at(-1).text, /branch result/);
+});
+
+test('build changes require approval and preserve later user edits on apply and undo', async () => {
+  const p = await api('project', { project: { title: 'Workspace', root, write: true } });
+  room = (await api('new', { project: p.id })).id;
+  const file = join(root, 'note.txt'),
+    created = join(root, 'new-dir/created.txt');
+  const text = '@claude check #note.txt';
+  await assert.rejects(api('send', { text, access: 'build' }), /Confirm/);
+  await api('send', { text, access: 'plan', nativeConfirmed: true });
+  assert.doesNotMatch(calls.at(-1).prompt, /files.write/);
+  assert.match(calls.at(-1).prompt, /New version/);
+  await api('send', { text, access: 'build', nativeConfirmed: true, delegation: true });
+  assert.equal(calls.at(-1).runtime.delegation, true);
+  assert.doesNotMatch(calls.at(-1).prompt, /files.write/);
+  assert.equal(fs.existsSync(calls.at(-1).runtime.dir), false);
+  const { id, activity } = (await api('chat')).messages.at(-1);
+  assert.ok(activity.includes('Edited two files'));
+  assert.equal(fs.existsSync(created), false);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'New version');
+  assert.match((await api('patch', { id })).diff, /Proposed/);
+  if (process.platform === 'darwin') {
+    fs.writeFileSync(
+      join(root, 'check.test.js'),
+      "require('node:assert').equal(require('node:fs').readFileSync('note.txt','utf8'),'Proposed')",
+    );
+    assert.match((await api('check', { id, command: 'node' })).text, /^Passed/);
+  }
+  const change = (reverse = false) => api('patch', { id, confirm: true, reverse });
+  fs.writeFileSync(file, 'edited');
+  await assert.rejects(change(), /changed/);
+  assert.equal(fs.existsSync(created), false);
+  fs.writeFileSync(file, 'New version');
+  await change();
+  assert.equal(fs.readFileSync(file, 'utf8'), 'Proposed');
+  assert.equal(fs.readFileSync(created, 'utf8'), 'New file');
+  fs.writeFileSync(created, 'keep');
+  await assert.rejects(change(true), /changed/);
+  fs.writeFileSync(created, 'New file');
+  await change(true);
+  assert.equal(fs.existsSync(created), false);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'New version');
+});
+
+test('MCP requests are filtered by project, participant and mode', () => {
+  const project = { write: true, connections: ['id'], mcpParticipants: ['claude'] };
+  const c = [{ name: 'demo', id: 'id', tools: [{ name: 'test' }] }];
+  assert.equal(catalog(project, c, 'discuss', 'claude').length, 1);
+  assert.equal(catalog(project, c, 'discuss', 'chatgpt').length, 0);
+  assert.equal(catalog(project, c, 'plan', 'claude').length, 0);
+});
+
+test('Git review and # references exclude ignored, sensitive and symlinked files', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { indexFiles, gitReview, referenced } = await import('../workspace.mjs');
+  const dir = join(tmp, 'repo');
+  fs.mkdirSync(dir);
+  const git = (...args) =>
+    execFileSync('git', ['-C', dir, ...args], {
+      env: { PATH: process.env.PATH, HOME: tmp, GIT_CONFIG_NOSYSTEM: '1' },
+    });
+  git('init', '-q');
+  fs.writeFileSync(join(dir, '.gitignore'), 'untracked.txt\n');
+  fs.writeFileSync(join(dir, 'app.js'), 'old');
+  fs.writeFileSync(join(dir, 'secret.txt'), 'private');
+  git('add', '.');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'Initial');
+  fs.writeFileSync(join(dir, 'app.js'), 'changed');
+  fs.writeFileSync(join(dir, 'secret.txt'), 'never-share');
+  fs.writeFileSync(join(dir, 'untracked.txt'), 'ignored');
+  fs.symlinkSync(root, join(dir, 'link'));
+  assert.deepEqual(indexFiles(dir), ['app.js']);
+  assert.throws(() => referenced({ root: dir }, '#untracked.txt'), /No accessible/);
+  assert.match(gitReview({ root: dir }).text, /changed/);
+  assert.doesNotMatch(gitReview({ root: dir }).text, /never-share/);
 });
