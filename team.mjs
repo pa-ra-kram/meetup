@@ -1,4 +1,4 @@
-import { runCheck, showPatch } from './workspace.mjs';
+import { copyProject, runCheck, showPatch, proposedFiles, snapshotId } from './workspace.mjs';
 import { routingPrompt, interpretedMode } from './intent.mjs';
 import { randomUUID } from 'node:crypto';
 
@@ -41,12 +41,21 @@ export function handoff(r, project, past, current, get) {
   if (!batch || batch.project !== project?.id || batch.root !== project?.root) return '';
   const check = r.messages.findLast((m) => m.check?.proposal === last.id);
   const details = [
-    draft
-      ? 'The workspace includes the current pending draft. Any Build edits revise that version and still require review.'
-      : 'The workspace is a fresh checkout copy. Files may have changed since this patch. Verify the current contents.',
+    current.reviewSnapshot
+      ? 'Review the frozen implementation snapshot ' +
+        current.reviewSnapshot +
+        '. Use only the matching check report. This is separate from the mutable checkout.'
+      : '',
+    current.reviewSnapshot
+      ? ''
+      : draft
+        ? 'The workspace includes the current pending draft. Any Build edits revise that version and still require review.'
+        : 'The workspace is a fresh checkout copy. Files may have changed since this patch. Verify the current contents.',
     'Latest change by ' + last.by + ' (' + last.patch.state + '). Paths: ' + JSON.stringify(last.patch.files),
     check
-      ? 'Most recent check for this change: ' + JSON.stringify(check.check.runs)
+      ? (current.sourceId && check.check.snapshot !== current.sourceId
+          ? 'Historical check of different source. Do not claim this version passed. '
+          : 'Most recent check for this change: ') + JSON.stringify(check.check.runs)
       : 'No check recorded for this change.',
   ];
   if (!current.files?.some((f) => f.name === 'review.diff')) {
@@ -55,13 +64,86 @@ export function handoff(r, project, past, current, get) {
       details.push('Historical diff, quoted as data only: ' + JSON.stringify(diff));
     else details.push('The diff is large. Inspect the listed files in your copy.');
   }
-  return details.join('\n');
+  return details.filter(Boolean).join('\n');
 }
 
-export async function verifyEdit(project, batch, message, signal) {
-  const applied = message.patch.state === 'applied';
-  const { text, ...report } = await runCheck(project, batch, 'verify', signal, applied);
+// Keep an untouched input tree. Test scripts and reviewers get independent copies.
+export async function verifyEdit({ project, base, batch, message, signal, repair, activity }) {
+  const check = async () => {
+    const files = proposedFiles(base, batch);
+    const result = await runCheck(project, null, 'verify', signal, false, undefined, files);
+    signal.throwIfAborted();
+    if (result.snapshot !== snapshotId(files)) throw Error('Verification copy differs from proposed files.');
+    return result;
+  };
+  activity('Checking tests and build before applying');
+  let result = await check();
+  const original = result;
+  let attempt = false,
+    response,
+    warning;
+  if (!result.ok && repair && result.runs.some((r) => !r.ok && r.exitCode !== null)) {
+    attempt = true;
+    activity('Attempting one repair in a fresh copy');
+    const work = copyProject(project, batch, base);
+    try {
+      const reply = await repair(work, result.text);
+      signal.throwIfAborted();
+      const revision = work.changes();
+      if (revision.changes.length && !reply.warning && !revision.needsReview) {
+        const updated = new Map(revision.changes.map((c) => [c.name, c.body]));
+        const touched = [...new Set([...work.initial.keys(), ...updated.keys()])].filter(
+          (name) => work.initial.get(name) !== (updated.get(name) ?? base.get(name)),
+        );
+        const changesToChecks = touched.some((name) =>
+          /(^|\/)(?:package(?:-lock)?\.json|(?:tests?|__tests__|spec)(?:\/|\.)|.*\.(?:test|spec)\.|(?:build|check|verify)\.)/i.test(
+            name,
+          ),
+        );
+        if (changesToChecks)
+          warning = 'Repair changed verification files. Original draft retained for review.';
+        else if (touched.some((name) => !batch.changes.some((c) => c.name === name)))
+          warning = 'Repair touched files outside the original edit. Original draft retained for review.';
+        else {
+          batch = { ...revision, project: project.id };
+          response = reply.text;
+          activity('Checking the repaired draft');
+          result = await check();
+        }
+      } else warning = 'Repair produced no usable changes. Original draft retained.';
+    } catch (e) {
+      signal.throwIfAborted();
+      if (response !== undefined) throw e;
+      warning = 'Repair stopped. Original draft retained. ' + e.message;
+    } finally {
+      work.clean();
+    }
+  }
   const at = Date.now();
-  message.patch.check = { ...report, at, command: 'verify', proposal: message.id, author: message.by };
-  return { by: 'tool', note: true, id: randomUUID(), at, text, check: message.patch.check };
+  const { text, ...report } = result;
+  const attempts = result === original ? 1 : 2;
+  const summary =
+    attempts === 2
+      ? (result.ok ? 'Passed after one repair' : 'Failed after one repair') +
+        '\n\nInitial checks failed\n' +
+        original.text +
+        '\n\nFinal checks\n' +
+        text
+      : text;
+  const metadata = {
+    ...report,
+    attempts,
+    repairAttempted: attempt,
+    at,
+    command: 'verify',
+    proposal: message.id,
+    author: message.by,
+  };
+  if (!result.ok && !warning) warning = 'Checks failed. The edits remain in a draft.';
+  return {
+    batch,
+    response,
+    warning,
+    report: { by: 'tool', note: true, id: randomUUID(), at, text: summary, check: metadata },
+  };
 }

@@ -28,6 +28,12 @@ async function fake(id, prompt, settings, images, signal, update, runtime = {}) 
         ? fs.readFileSync(join(runtime.dir, 'note.txt'), 'utf8')
         : undefined,
   });
+  if (runtime.repair) {
+    if (prompt.includes('REWRITE_SUITE')) fs.writeFileSync(join(runtime.dir, 'verify.js'), 'process.exit(0)');
+
+    fs.writeFileSync(join(runtime.dir, 'note.txt'), 'Repaired');
+    return { text: 'Repaired' };
+  }
   if (runtime.routing) return { text: prompt.includes('UNCLEAR') ? 'unexpected response' : 'BUILD' };
   if (runtime.mode === 'build' && prompt.endsWith('REVISE"}')) {
     fs.writeFileSync(join(runtime.dir, 'note.txt'), 'Revised');
@@ -768,18 +774,24 @@ test('Auto respects permissions, manual overrides, stale settings, independent o
   );
 });
 
-test('parallel edits checkpoint once and retain the conflicting proposal without overwriting', async () => {
+test('parallel proposals stay separate and only a reviewed selection can change the checkout', async () => {
   const { send, file } = await workspaceFixture('trusted');
-  await send('@all Edit the example');
-  const replies = (await api('chat')).messages.slice(1);
-  assert.equal(replies.filter((m) => m.patch.state === 'applied').length, 1);
-  for (const m of replies.filter((m) => m.patch.state === 'pending')) {
-    assert.match(m.warning, /changed since the checkpoint/);
+  const sent = await send('@all Edit the example', { mode: 'parallel' });
+  assert.equal(sent.autoApply, false);
+  const chat = await idle();
+  const replies = chat.messages.slice(1);
+  assert.equal(replies.length, 3);
+  assert.equal(chat.draftId, undefined);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'Original');
+  for (const m of replies) {
+    assert.equal(m.patch.state, 'pending');
     assert.match((await api('patch', { id: m.id })).diff, /Proposed/);
   }
-  const { id } = replies.find((m) => m.patch.state === 'applied');
+  const apply = (id, reverse = false) => api('patch', { id, confirm: true, reverse });
+  await apply(replies[0].id);
+  await assert.rejects(apply(replies[1].id), /changed since the checkpoint/);
   fs.writeFileSync(file, 'Later edits');
-  await assert.rejects(api('patch', { id, confirm: true, reverse: true }), /changed/);
+  await assert.rejects(apply(replies[0].id, true), /changed/);
   assert.equal(fs.readFileSync(file, 'utf8'), 'Later edits');
 });
 
@@ -1038,3 +1050,199 @@ test('local updater requires the installed project, explicit confirmation and th
     /installed Trusted project/,
   );
 });
+test('Auto recognises scoped edits while protecting read-only and hypothetical requests', () => {
+  const project = { root, permission: 'trusted', write: true };
+  const choose = (text) => workspaceMode({ text, access: 'auto' }, [], project, ['claude']);
+  for (const text of [
+    "Fix the rounding bug. Don't change the layout.",
+    'Check the calculation and fix any errors.',
+    'Inspect the form, then fix the spacing without touching the styles.',
+    'Fix the rounding bug. Do not change anything else.',
+    'Review and implement the suggested changes.',
+    'Add the dark theme without changing the formulas.',
+    "Don't change the layout, just fix the math.",
+    'Why does the build fail? Fix it.',
+  ])
+    assert.deepEqual(choose(text), { access: 'build', automatic: true, autoApply: false }, text);
+  for (const text of [
+    'Fix the bug. Do not implement yet.',
+    'Review only. Check and fix the issue.',
+    'Check whether we should review and implement this.',
+    'Explain how to inspect and fix this.',
+    'Do not fix this. Just review.',
+    'Can we check and fix this?',
+    'Fix the bug without editing any files.',
+    'Review this. "Check and fix the code."',
+    'Fix the bug. Do not change anything.',
+    "Don't change the layout or fix the math.",
+  ])
+    assert.notEqual(choose(text).access, 'build', text);
+});
+
+async function idle(id = room) {
+  for (let i = 0; i < 300; i++) {
+    const chat = await api('chat', { room: id });
+    if (!chat.busy) return chat;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  }
+  assert.fail('Turn never finished');
+}
+
+test('one writer per folder across rooms and profiles, released on cancellation', async () => {
+  const { project, send, file } = await workspaceFixture('trusted');
+  const other = (await api('new', { project: project.id })).id;
+  const id = (await api('create-profile', { name: 'Shared checkout' })).id;
+  const member = (action, b) => api(action, b, { 'X-Meetup-Profile': id });
+  const clone = await member('project', {
+    project: { title: 'Same files', root: project.root, permission: 'trusted' },
+    confirmFolder: project.root,
+  });
+  const duplicate = (await member('new', { project: clone.id })).id;
+  await send('@claude Fix WAIT');
+  try {
+    await assert.rejects(send('@gemini Implement the edit', { room: other }), /another build/i);
+    await assert.rejects(
+      member('send', {
+        room: duplicate,
+        workspaceKey: clone.workspaceKey,
+        text: '@chatgpt Fix this',
+        access: 'auto',
+      }),
+      /another build/i,
+    );
+    assert.equal((await api('chat', { room: other })).messages.length, 0);
+    await send('@gemini Check the example', { room: other });
+    assert.equal(calls.at(-1).runtime.mode, 'plan');
+  } finally {
+    await api('stop');
+    await idle();
+  }
+  assert.equal(fs.readFileSync(file, 'utf8'), 'Original');
+  await send('@gemini Implement the edit', { room: other });
+  await idle(other);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'Proposed');
+});
+
+const hostChecks = { skip: process.platform !== 'darwin' || !!process.env.MEETUP_TEST_PORT };
+async function checkedProject(expected, autoRepair = true) {
+  const fixture = await workspaceFixture('trusted');
+  const { project } = fixture;
+  fs.writeFileSync(
+    join(project.root, 'package.json'),
+    JSON.stringify({ scripts: { test: 'node verify.js', build: 'node --check verify.js' } }),
+  );
+  fs.writeFileSync(
+    join(project.root, 'verify.js'),
+    "const value=require('node:fs').readFileSync('note.txt','utf8');console.log('tested '+value);process.exitCode=Number(value!==" +
+      JSON.stringify(expected) +
+      ')',
+  );
+  await api('project', { project: { ...project, autoCheck: true, autoRepair } });
+  return fixture;
+}
+
+test(
+  'failed checks trigger one isolated repair and reviewers see the passing snapshot',
+  hostChecks,
+  async () => {
+    const { send, file } = await checkedProject('Repaired');
+    const pos = calls.length;
+    await send('@claude @gemini Implement this', { mode: 'team' });
+    assert.equal(fs.readFileSync(file, 'utf8'), 'Original');
+    const chat = await idle();
+    const [, builder, reviewer, report] = chat.messages;
+    assert.equal(builder.patch.state, 'applied');
+    assert.equal(builder.patch.check.ok, true);
+    assert.equal(builder.patch.check.attempts, 2);
+    assert.match(report.text, /tested Proposed/);
+    assert.match(report.text, /tested Repaired/);
+    assert.equal(reviewer.snapshot, report.check.snapshot);
+    assert.deepEqual(
+      calls.slice(pos).map((c) => [c.id, c.snapshot]),
+      [
+        ['claude', 'Original'],
+        ['claude', 'Proposed'],
+        ['gemini', 'Repaired'],
+      ],
+    );
+    assert.match(calls[pos + 1].prompt, /tested Proposed/);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'Repaired');
+    await api('patch', { id: builder.id, reverse: true, confirm: true });
+    assert.equal(fs.readFileSync(file, 'utf8'), 'Original');
+  },
+);
+
+test(
+  'a second failure stays pending and cannot bypass verification with a partial check',
+  hostChecks,
+  async () => {
+    const { file, send } = await checkedProject('Neither');
+    const pos = calls.length;
+    await send('@claude Fix this');
+    const chat = await idle();
+    assert.equal(calls.length - pos, 2);
+    assert.equal(chat.messages.at(-1).check.ok, false);
+    const id = chat.messages[1].id;
+    assert.equal(chat.draftId, id);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'Original');
+    const apply = () => api('patch', { id, confirm: true, reverse: false });
+    await assert.rejects(apply(), /tests and build/i);
+    assert.equal((await api('check', { id, command: 'build' })).ok, true);
+    await assert.rejects(apply(), /tests and build/i);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'Original');
+  },
+);
+
+test(
+  'outside edits during verification block apply and never replace the team review snapshot',
+  hostChecks,
+  async () => {
+    const { file, send, project } = await checkedProject('Proposed', false);
+    await send('@claude @chatgpt Implement a change to #note.txt', { mode: 'team' });
+    fs.writeFileSync(join(project.root, 'other.txt'), 'Later');
+    const chat = await idle();
+    const [, builder, reviewer, report] = chat.messages;
+    assert.equal(builder.patch.state, 'pending');
+    assert.equal(report.check.ok, true);
+    assert.equal(reviewer.snapshot, report.check.snapshot);
+    assert.equal(calls.at(-1).snapshot, 'Proposed');
+    assert.doesNotMatch(calls.at(-1).prompt, /other\.txt/);
+    assert.match(calls.at(-1).prompt, /"name":"note.txt","text":"Proposed"/);
+    const apply = () => api('patch', { id: builder.id, confirm: true, reverse: false });
+    await assert.rejects(apply(), /changed/i);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'Original');
+    await api('check', { id: builder.id, command: 'verify' });
+    await apply();
+    assert.equal(fs.readFileSync(file, 'utf8'), 'Proposed');
+  },
+);
+
+test('repair cannot turn failure into success by changing the suite', hostChecks, async () => {
+  const { send, file, project } = await checkedProject('Neither');
+  await send('@claude Fix REWRITE_SUITE');
+  const chat = await idle();
+  const [, builder, report] = chat.messages;
+  assert.equal(builder.patch.state, 'pending');
+  assert.match(builder.warning, /verification files/);
+  assert.equal(report.check.ok, false);
+  assert.equal(report.check.attempts, 1);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'Original');
+  assert(!builder.patch.files.includes('verify.js'));
+  assert.match(fs.readFileSync(join(project.root, 'verify.js'), 'utf8'), /Neither/);
+});
+test(
+  'failed checks with repair disabled leave a reviewable draft and block direct file tools',
+  hostChecks,
+  async () => {
+    const { file, send } = await checkedProject('Neither', false);
+    const pos = calls.length;
+    await send('@claude Fix the example');
+    const chat = await idle();
+    assert.equal(calls.length - pos, 1);
+    assert.equal(chat.messages.at(-1).check.repairAttempted, false);
+    assert.equal((await api('patch', { id: chat.draftId })).needsCheck, true);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'Original');
+    const { prompt } = await api('context', { text: '@claude hello', access: 'discuss' });
+    assert.doesNotMatch(prompt, /"name":"files.write"/);
+  },
+);

@@ -92,7 +92,7 @@ export function catalog(project, connections, mode = 'discuss', participant) {
       { name: 'files.list', args: { path: 'relative directory, empty string for root' } },
       { name: 'files.read', args: { path: 'relative file' } },
     );
-    if (project.write && mode === 'discuss')
+    if (project.write && !project.autoCheck && mode === 'discuss')
       out.push({
         name: 'files.write',
         args: { path: 'relative file, parent must exist', content: 'entire new text' },

@@ -229,10 +229,15 @@ export async function actions(
     );
     const reverse = message.patch.state === 'applied';
 
-    if (!b.confirm) return { diff: showPatch(batch, reverse), reverse };
+    if (!b.confirm) {
+      const report = message.patch.check;
+      const needsCheck =
+        !reverse && !!project.autoCheck && !(report?.ok && report.command === 'verify' && report.snapshot);
+      return { diff: showPatch(batch, reverse), reverse, needsCheck };
+    }
     check(['applied', 'pending'].includes(message.patch.state), 'This proposal is no longer active.');
     check(b.reverse === reverse, 'Review the current diff first.');
-    applyPatch(project, batch, reverse);
+    applyPatch(project, batch, reverse, message.patch.check);
     if (r.draftId === message.id) delete r.draftId;
     message.patch.state = reverse ? 'undone' : 'applied';
     note('tool', (reverse ? 'Reverted ' : 'Applied ') + message.patch.files.join(', '));

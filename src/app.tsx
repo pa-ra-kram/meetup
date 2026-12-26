@@ -1066,6 +1066,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                         <pre>{m.activity.join('\n')}</pre>
                       </details>
                     )}
+                    {m.snapshot && <small>Review source {m.snapshot.slice(0, 12)}</small>}
                     {m.warning && <div className="warning">{m.warning}</div>}
                     {m.taskSuggestion && project?.id === m.taskSuggestion.project && (
                       <button className="secondary" onClick={() => reviewTask(m.taskSuggestion)}>
@@ -1085,6 +1086,8 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                           ))}
                         </div>
                         <small>
+                          {m.check.snapshot && <>Source {m.check.snapshot.slice(0, 12)} / </>}
+                          {m.check.attempts === 2 && 'Rechecked after one repair / '}
                           {m.check.dependencies
                             ? 'Installed packages copied'
                             : 'No installed packages copied'}
@@ -1450,7 +1453,9 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                       ? ' / Auto checks intent first'
                       : preview.access === 'build'
                         ? preview.autoApply
-                          ? ' / Applies locally with undo'
+                          ? project?.autoCheck
+                            ? ' / Tests and build must pass'
+                            : ' / Applies locally with undo'
                           : ' / Review before applying'
                         : '') +
                     (targets.length === 1
@@ -1888,7 +1893,9 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                     Native tools run under each client's restrictions. A copy is not a virtual machine. Codex
                     can run sandboxed commands.{' '}
                     {preview.autoApply
-                      ? 'Meetup will checkpoint and apply eligible changes locally.'
+                      ? project?.autoCheck
+                        ? 'Meetup checks the draft before applying eligible edits.'
+                        : 'Meetup will checkpoint and apply eligible changes locally.'
                       : 'Original file edits require a separate review.'}
                   </p>
                   {targets.includes('gemini') && (
@@ -1928,6 +1935,11 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                       : 'Apply these changes to the original project?'}{' '}
                     Meetup checks every affected file against the checkpoint.
                   </p>
+                  {form.needsCheck && (
+                    <div className="warning">
+                      Run the combined tests and build on this draft before applying it.
+                    </div>
+                  )}
                   <pre>{form.diff}</pre>
                 </>
               )}
@@ -2016,7 +2028,17 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                         checked={!!form.autoCheck}
                         onChange={(e) => editField('autoCheck', e.target.checked)}
                       />
-                      Run npm tests and build in the sandbox after each edit. Check output joins the chat.
+                      Require passing npm tests and build before applying edits. Check output joins the chat.
+                    </label>
+                  )}
+                  {form.permission === 'trusted' && form.autoCheck && (
+                    <label className="toggle">
+                      <input
+                        type="checkbox"
+                        checked={!!form.autoRepair}
+                        onChange={(e) => editField('autoRepair', e.target.checked)}
+                      />
+                      Let the builder try one repair after a failed check. This uses extra quota.
                     </label>
                   )}
                   {field('github', 'GitHub repository', 0, 'https://github.com/...')}
@@ -2396,7 +2418,11 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
               ].includes(modal) && (
                 <button
                   className="primary"
-                  disabled={working || (modal === 'Update Meetup' && (!form.changed.length || form.blocked))}
+                  disabled={
+                    working ||
+                    (modal === 'Review changes' && form.needsCheck) ||
+                    (modal === 'Update Meetup' && (!form.changed.length || form.blocked))
+                  }
                   onClick={() =>
                     act(async () => {
                       if (modal === 'Update Meetup') {

@@ -3,7 +3,7 @@ import { join, dirname } from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import { once } from 'node:events';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createTwoFilesPatch } from 'diff';
 import { folder, allowed, fileAction } from './tools.mjs';
 import { data } from './providers.mjs';
@@ -107,10 +107,25 @@ function readTree(root) {
   }
   return files;
 }
-export function copyProject(project, draft) {
+// Hash the same filtered source bytes that the checks and reviewers receive.
+export function snapshotId(files) {
+  const hash = createHash('sha256');
+  for (const name of [...files.keys()].sort()) hash.update(JSON.stringify([name, files.get(name)]));
+  return hash.digest('hex');
+}
+export function proposedFiles(base, batch) {
+  const files = new Map(base);
+  for (const change of batch.changes) {
+    if ((files.get(change.name) ?? null) !== change.old)
+      throw Error(change.name + ' changed since the checkpoint. No files were written.');
+    files.set(change.name, change.body);
+  }
+  return files;
+}
+export function copyProject(project, draft, source) {
   const root = folder(project?.root);
   if (!root || root !== project.root) throw Error('Choose the original project folder first.');
-  const before = readTree(root);
+  const before = source ?? readTree(root);
   const dir = fs.realpathSync(fs.mkdtempSync(join(data, 'work/project-')));
   const clean = () => fs.rmSync(dir, { recursive: true, force: true });
   try {
@@ -126,6 +141,8 @@ export function copyProject(project, draft) {
     const initial = draft ? readTree(dir) : before;
     return {
       dir,
+      base: before,
+      initial,
       paths: [...initial.keys()],
       clean,
       changed() {
@@ -193,9 +210,15 @@ export function showPatch(batch, reverse = false) {
     })
     .join('\n');
 }
-export function applyPatch(project, batch, reverse = false) {
+export function applyPatch(project, batch, reverse = false, report) {
   if (!project?.write || !batch || folder(project.root) !== batch.root)
     throw Error('Original writable project required.');
+  if (!reverse && project.autoCheck) {
+    if (!report?.ok || report.command !== 'verify' || !report.snapshot)
+      throw Error('Run the combined tests and build successfully before applying.');
+    if (snapshotId(proposedFiles(readTree(project.root), batch)) !== report.snapshot)
+      throw Error('Project files changed since verification. Run the tests and build again.');
+  }
   writeChanges(batch, reverse);
 }
 function writeChanges(batch, reverse) {
@@ -365,7 +388,7 @@ async function executeCheck(command, home, port, signal) {
   }
 }
 
-export async function runCheck(project, batch, command, signal, applied = false, onVerified) {
+export async function runCheck(project, batch, command, signal, applied = false, onVerified, source) {
   const selected = command === 'verify' ? ['npm', 'build'] : [command];
   if (
     typeof command !== 'string' ||
@@ -373,7 +396,7 @@ export async function runCheck(project, batch, command, signal, applied = false,
     process.platform !== 'darwin'
   )
     throw Error('Unsupported check.');
-  const work = copyProject(project);
+  const work = copyProject(project, undefined, source);
   try {
     if (batch && applied) {
       const snapshot = readTree(work.dir);
@@ -381,6 +404,7 @@ export async function runCheck(project, batch, command, signal, applied = false,
         if (snapshot.get(c.name) !== c.body)
           throw Error(c.name + ' changed since apply. Run project checks instead.');
     } else if (batch) writeChanges({ ...batch, root: work.dir }, false);
+    const snapshot = snapshotId(readTree(work.dir));
     const dependencies = command !== 'python' && (await copyDependencies(project.root, work.dir));
     const runs = [];
     for (const key of selected) {
@@ -392,6 +416,7 @@ export async function runCheck(project, batch, command, signal, applied = false,
     if (ok && onVerified) onVerified(join(work.dir, 'dist'));
     return {
       ok,
+      snapshot,
       dependencies,
       runs: runs.map(({ text, ...result }) => result),
       text: runs.map((r) => r.text).join('\n\n'),
