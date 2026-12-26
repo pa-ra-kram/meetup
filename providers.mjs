@@ -1,0 +1,252 @@
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { join } from 'node:path';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { homedir } from 'node:os';
+
+export const data = process.env.MEETUP_HOME || join(homedir(), 'Library/Application Support/Meetup');
+export const bins = {
+  chatgpt: process.env.MEETUP_CODEX || 'codex',
+  claude: process.env.MEETUP_CLAUDE || 'claude',
+  gemini: process.env.MEETUP_AGY || join(data, 'bin/agy'),
+};
+export function baseEnv() {
+  return Object.fromEntries(
+    ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'TMPDIR', 'LC_ALL', 'TERM']
+      .filter((k) => process.env[k])
+      .map((k) => [k, process.env[k]]),
+  );
+}
+function failure(id, details) {
+  if (/eligibility|verify your account/i.test(details))
+    return 'Google needs verification. Run "~/Library/Application Support/Meetup/bin/agy" usage in Terminal (replace ~ with your home directory).';
+  if (/quota|rate.?limit|usage.?limit|429/i.test(details)) return 'Provider usage limit reached. Try later.';
+  if (/auth|sign in|log in|login|401|not signed/i.test(details))
+    return (
+      'Sign in with ' +
+      {
+        claude: 'claude auth login',
+        gemini: '"$HOME/Library/Application Support/Meetup/bin/agy" login',
+        chatgpt: 'codex login',
+      }[id] +
+      ' in Terminal.'
+    );
+  return (
+    details.replace(/https?:\/\/\S+|[A-Za-z0-9_=-]{32,}/g, '[redacted]').slice(-350) ||
+    'No reply. Check CLI sign-in and model settings.'
+  );
+}
+export function decode(id, e) {
+  if (id === 'chatgpt') {
+    if (e.type === 'item.completed' && e.item?.type === 'agent_message' && e.item.phase !== 'commentary')
+      return { text: e.item.text };
+    if (e.type === 'turn.completed') return { usage: e.usage };
+    if (e.type === 'turn.failed' || e.type === 'error') return { error: e.error?.message || e.message };
+  } else if (id === 'claude') {
+    if (e.type === 'stream_event' && e.event?.delta?.type === 'text_delta')
+      return { delta: e.event.delta.text };
+    if (e.type === 'result')
+      return e.is_error ? { error: e.result || e.subtype } : { text: e.result, usage: e.usage };
+  } else {
+    if (e.event === 'step_update') return { delta: e.step_update?.text_delta };
+    if (e.event === 'result' && typeof e.result === 'object')
+      return e.result.status === 'ERROR'
+        ? { error: e.result.error || 'Provider failed' }
+        : { text: e.result.response, usage: e.result.usage };
+    if (e.event === 'error' || e.type === 'error') return { error: JSON.stringify(e.error || e.message) };
+    if (e.event === 'result' || e.type === 'result')
+      return { text: e.response || e.result || e.content, usage: e.usage };
+    if (e.event === 'message' && e.role === 'assistant') return { delta: e.content };
+    if (e.event === 'text_delta') return { delta: e.text || e.delta };
+    if (e.event === 'assistant' && typeof e.message?.content === 'string') return { text: e.message.content };
+  }
+  return {};
+}
+export function selectedModel(id, settings) {
+  return settings.models[id]?.trim() || (id === 'gemini' ? 'gemini-4-neon-medium' : '');
+}
+export async function run(id, prompt, settings, images, signal, update) {
+  const folder = mkdtempSync(join(data, 'work/session-'));
+  try {
+    const paths = images.map(({ mime, image }, i) => {
+      const f = join(folder, i + '.' + mime.split('/')[1]);
+      writeFileSync(f, Buffer.from(image, 'base64'));
+      return f;
+    });
+    let input = prompt;
+    let args;
+    if (id === 'chatgpt') {
+      args = [
+        'exec',
+        '--ignore-user-config',
+        '--no-read-memories',
+        '--no-subagents',
+        '--skip-git-repo-check',
+        '--ephemeral',
+        '--sandbox',
+        'read-only',
+        '--disable',
+        'shell_tool',
+        '--disable',
+        'unified_exec',
+        '--disable',
+        'apps',
+        '--web-search',
+        'disabled',
+        '--json',
+        ...paths.flatMap((p) => ['-i', p]),
+      ];
+    } else if (id === 'claude') {
+      args = [
+        '-p',
+        '--restricted',
+        '--tools',
+        '',
+        '--strict-mcp-config',
+        '--disable-slash-commands',
+        '--no-session-persistence',
+        '--output-format',
+        'stream-json',
+        '--verbose',
+        '--include-partial-messages',
+      ];
+      if (images.length) {
+        args.push('--input-format', 'stream-json');
+        input = JSON.stringify({
+          type: 'user',
+          message: {
+            role: 'user',
+            content: [
+              ...images.map((i) => ({
+                type: 'image',
+                source: { type: 'base64', media_type: i.mime, data: i.image },
+              })),
+              { type: 'text', text: prompt },
+            ],
+          },
+        });
+      }
+    } else {
+      args = [
+        '--input-format',
+        'stream-json',
+        '--output-format',
+        'stream-json',
+        '--mode',
+        'plan',
+        '--sandbox',
+        '--disable-slash-commands',
+        '--settings',
+        JSON.stringify({
+          permissions: {
+            deny: ['run_command', 'write_to_file', 'replace_file_content', 'multi_replace_file_content'],
+          },
+        }),
+      ];
+      input = JSON.stringify({
+        event: 'user',
+        message: {
+          content:
+            prompt +
+            (paths.length
+              ? '\nException: use read_file only to view these attached images: ' + paths.join(', ')
+              : ''),
+        },
+      });
+    }
+    const model = selectedModel(id, settings);
+    if (model) args.push('--model', model);
+    if (settings.effort?.[id]) args.push('--effort', settings.effort[id]);
+    if (id === 'chatgpt') args.push('-');
+    const p = spawn(bins[id], args, { cwd: folder, env: baseEnv(), detached: true });
+    const kill = () => {
+      if (p.pid)
+        try {
+          process.kill(-p.pid, 'SIGKILL');
+        } catch {}
+    };
+    const timer = setTimeout(kill, 300000);
+    signal.addEventListener('abort', kill, { once: true });
+    if (signal.aborted) kill();
+    let answer = '',
+      error = '',
+      details = '',
+      usage;
+    try {
+      const exit = new Promise((res, rej) => {
+        p.once('error', rej);
+        p.once('close', res);
+      });
+      p.stdin.on('error', () => {});
+      p.stderr.on('data', (buf) => {
+        details = (details + buf).slice(-1500);
+      });
+      const reader = createInterface({ input: p.stdout });
+      reader.on('line', (line) => {
+        try {
+          const event = decode(id, JSON.parse(line));
+          if (event.error) error = String(event.error);
+          if (event.usage) usage = event.usage;
+          const s = event.delta ? answer + event.delta : event.text;
+          if (typeof s === 'string' && s && s !== answer) {
+            answer = s;
+            update(s);
+          }
+        } catch {}
+      });
+      p.stdin.end(input + '\n');
+      const code = await exit;
+      if (signal.aborted) throw Error('Stopped');
+      if (code !== 0 || !answer.trim()) throw Error(failure(id, error || details));
+      return { text: answer, usage };
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', kill);
+    }
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
+
+export async function status() {
+  const { promisify } = await import('node:util');
+  const { execFile } = await import('node:child_process');
+  const groups = await Promise.all(
+    Object.entries(bins).map(async ([id, bin]) => {
+      const args = { chatgpt: ['login', 'status'], claude: ['auth', 'status'], gemini: ['usage', '--json'] }[
+        id
+      ];
+      try {
+        const { stdout, stderr } = await promisify(execFile)(bin, args, {
+          cwd: join(data, 'work'),
+          env: baseEnv(),
+          timeout: 20000,
+        });
+        if (id === 'chatgpt')
+          return [
+            id,
+            /using ChatGPT/i.test(stdout + stderr) ? 'ChatGPT sign-in confirmed' : 'Check ChatGPT sign-in',
+          ];
+        const info = JSON.parse(stdout);
+        if (id === 'claude')
+          return [
+            id,
+            info.loggedIn && info.authMethod === 'claude.ai'
+              ? 'Claude subscription signed in'
+              : 'Check Claude subscription sign-in',
+          ];
+        const lines = info.response
+          .split('\n')
+          .filter((x) => x.startsWith('Gemini Models'))
+          .map((s) => s.split('\t'));
+        return [
+          id,
+          lines.map(([, limit, remaining]) => limit + ' ' + remaining).join(' / ') || 'Check Google sign-in',
+        ];
+      } catch {
+        return [id, 'Unable to confirm sign-in. Check the CLI.'];
+      }
+    }),
+  );
+  return Object.fromEntries(groups);
+}
