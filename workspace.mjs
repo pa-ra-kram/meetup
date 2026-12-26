@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import { join, dirname } from 'node:path';
-import { execFileSync, execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { execFileSync, spawn } from 'node:child_process';
+import { createServer } from 'node:net';
+import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { createTwoFilesPatch } from 'diff';
 import { folder, allowed, fileAction } from './tools.mjs';
@@ -80,6 +81,11 @@ export function referenced(project, text) {
     return { name, text, ref: true };
   });
 }
+export function workspacePaths(project) {
+  const root = folder(project?.root);
+  if (!root || project.root !== root) throw Error('Select the original project folder.');
+  return [...readTree(root).keys()];
+}
 function readTree(root) {
   const files = new Map();
   let size = 0;
@@ -113,7 +119,13 @@ export function copyProject(project) {
     }
     return {
       dir,
+      paths: [...before.keys()],
       clean,
+      changed() {
+        if (fs.existsSync(join(dir, '.git'))) throw Error('Unexpected repository inside project copy.');
+        const after = readTree(dir);
+        return after.size !== before.size || [...after].some(([path, text]) => before.get(path) !== text);
+      },
       changes() {
         if (fs.existsSync(join(dir, '.git'))) throw Error('Unexpected repository inside project copy.');
         const after = readTree(dir);
@@ -215,50 +227,144 @@ export function gitReview(project) {
   const diff = git('--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv', 'HEAD', '--', ...names);
   return { name: 'review.diff', text: diff };
 }
-export async function runCheck(project, batch, command, signal) {
-  const commands = {
-    node: ['node', '--test'],
-    npm: ['npm', 'test', '--offline'],
-    python: ['python3', '-m', 'unittest', 'discover'],
-  };
-  if (!Object.hasOwn(commands, command) || process.platform !== 'darwin') throw Error('Unsupported check.');
-  const work = copyProject(project);
-  try {
-    if (batch) writeChanges({ ...batch, root: work.dir }, false);
-    const home = fs.realpathSync(work.dir);
-    const profile = `(version 1)
+const commands = {
+  node: ['node', '--test'],
+  npm: ['npm', 'test', '--offline'],
+  build: ['npm', 'run', 'build', '--offline'],
+  python: ['python3', '-m', 'unittest', 'discover'],
+};
+
+// Never expose a writable link back to the installed packages or pass them to a provider.
+async function copyDependencies(root, home) {
+  const src = join(root, 'node_modules');
+  const st = fs.lstatSync(src, { throwIfNoEntry: false });
+  if (!st) return false;
+  if (!st.isDirectory()) throw Error('Use a local node_modules directory for checks.');
+  await fs.promises.cp(src, join(home, 'node_modules'), {
+    recursive: true,
+    verbatimSymlinks: true,
+    mode: fs.constants.COPYFILE_FICLONE,
+    filter(path) {
+      const item = fs.lstatSync(path);
+      if (!item.isSymbolicLink()) return item.isDirectory() || item.isFile();
+      const target = fs.readlinkSync(path);
+      return !target.startsWith('/') && join(dirname(path), target).startsWith(src + '/');
+    },
+  });
+  return true;
+}
+
+async function checkPort() {
+  const socket = createServer();
+  socket.listen(0, '127.0.0.1');
+  await once(socket, 'listening');
+  const { port } = socket.address();
+  await new Promise((resolve) => socket.close(resolve));
+  return port;
+}
+
+async function executeCheck(command, home, port, signal) {
+  const profile = `(version 1)
  (deny default)
  (allow process-exec process-fork sysctl-read mach-lookup file-read-metadata)
  (allow file-read* (literal "/") (subpath "/usr") (subpath "/System") (subpath "/Library")
    (subpath "/opt/homebrew/Cellar") (subpath "/opt/homebrew/bin") (subpath "/bin")
    (subpath "/dev") (subpath "/private/etc") (subpath ${JSON.stringify(dirname(dirname(process.execPath)))}))
- (allow file-read* file-write* (subpath ${JSON.stringify(home)}) (literal "/dev/null"))`;
-    const [bin, ...args] = commands[command];
-    const opts = {
-      signal,
-      cwd: home,
-      timeout: 60000,
-      maxBuffer: 50000,
-      env: { PATH: process.env.PATH, HOME: home, TMPDIR: home, CI: '1' },
+ (allow file-read* file-write* (subpath ${JSON.stringify(home)}) (literal "/dev/null"))
+ ${
+   port
+     ? `(allow network-bind network-inbound (local ip "localhost:${port}"))
+ (allow network-outbound (remote ip "localhost:${port}"))`
+     : ''
+ }`;
+  signal?.throwIfAborted();
+  const args = commands[command];
+  const child = spawn('/usr/bin/sandbox-exec', ['-p', profile, '/usr/bin/env', ...args], {
+    cwd: home,
+    detached: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      PATH: [
+        dirname(process.execPath),
+        '/opt/homebrew/bin',
+        '/usr/local/bin',
+        '/Library/Developer/CommandLineTools/usr/bin',
+        '/usr/bin',
+        '/bin',
+      ].join(':'),
+      HOME: home,
+      TMPDIR: home,
+      MEETUP_HOME: join(home, '.test-data'),
+      CI: '1',
+      npm_config_offline: 'true',
+      ...(port ? { MEETUP_TEST_PORT: String(port) } : {}),
+    },
+  });
+  let output = '',
+    reason = '';
+  function stop(message) {
+    reason = message;
+    if (child.pid)
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch {}
+  }
+  const abort = () => stop('Stopped');
+  signal?.addEventListener('abort', abort, { once: true });
+  const timeout = setTimeout(() => stop('Timed out after 90 seconds'), 90000);
+  for (const stream of [child.stdout, child.stderr]) {
+    stream.setEncoding('utf8');
+    stream.on('data', (chunk) => {
+      output += chunk;
+      if (output.length > 24000)
+        output = output.slice(0, 8000) + '\n[output shortened]\n' + output.slice(-14000);
+    });
+  }
+  try {
+    const [exitCode, killed] = await once(child, 'close');
+    const ok = exitCode === 0 && !reason;
+    return {
+      command,
+      ok,
+      exitCode,
+      text:
+        (ok ? 'Passed: ' : 'Failed: ') +
+        args.join(' ') +
+        ' (' +
+        (reason || killed || 'exit ' + exitCode) +
+        ')\n' +
+        output.replaceAll(home, '<workspace>').replaceAll(encodeURI(home), '<workspace>').trim(),
     };
-    try {
-      const { stdout, stderr } = await promisify(execFile)(
-        '/usr/bin/sandbox-exec',
-        ['-p', profile, '/usr/bin/env', bin, ...args],
-        opts,
-      );
-      return 'Passed: ' + commands[command].join(' ') + '\n' + stdout + stderr;
-    } catch (e) {
-      return (
-        'Check failed or unavailable: ' +
-        commands[command].join(' ') +
-        '\n' +
-        [e.stdout, e.stderr, e.signal || e.code || 'Unable to run test command']
-          .filter(Boolean)
-          .join('\n')
-          .slice(0, 12000)
-      );
+  } finally {
+    signal?.removeEventListener('abort', abort);
+    clearTimeout(timeout);
+  }
+}
+
+export async function runCheck(project, batch, command, signal) {
+  const selected = command === 'verify' ? ['npm', 'build'] : [command];
+  if (
+    typeof command !== 'string' ||
+    !selected.every((key) => Object.hasOwn(commands, key)) ||
+    process.platform !== 'darwin'
+  )
+    throw Error('Unsupported check.');
+  const work = copyProject(project);
+  try {
+    if (batch) writeChanges({ ...batch, root: work.dir }, false);
+    const dependencies = command !== 'python' && (await copyDependencies(project.root, work.dir));
+    const runs = [];
+    for (const key of selected) {
+      const port = ['node', 'npm'].includes(key) ? await checkPort() : undefined;
+      runs.push(await executeCheck(key, work.dir, port, signal));
+      if (signal?.aborted) break;
     }
+    return {
+      ok: runs.every((r) => r.ok),
+      dependencies,
+      runs: runs.map(({ text, ...result }) => result),
+      text: runs.map((r) => r.text).join('\n\n'),
+    };
   } finally {
     work.clean();
   }

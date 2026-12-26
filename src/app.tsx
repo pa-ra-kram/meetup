@@ -39,8 +39,19 @@ import {
   BookOpen,
   Unplug,
   SquarePen,
+  ListChecks,
+  FolderOpen,
 } from 'lucide-react';
-import { people, recipients, route, completion, suggestions } from '../core.mjs';
+import {
+  people,
+  recipients,
+  route,
+  completion,
+  suggestions,
+  capabilities,
+  taskStates,
+  taskOwners,
+} from '../core.mjs';
 import { ModelRow, type Catalog, type Choices } from './Models';
 import './style.css';
 type Obj = Record<string, any>;
@@ -183,6 +194,7 @@ function readAttachment(file: File): Promise<Obj> {
   return file.text().then((text) => ({ ...info, text }));
 }
 function App() {
+  const [checking, setChecking] = useState('');
   const [catalog, setCatalog] = useState<Catalog>({});
   const [loadingModels, setLoadingModels] = useState(false);
   const [paths, setPaths] = useState<string[]>([]),
@@ -579,6 +591,16 @@ function App() {
       )}
     </label>
   );
+  const tasks: Obj[] = project?.tasks || [];
+  const ownerNames: Record<string, string> = taskOwners;
+  function reviewTask(suggestion: Obj) {
+    const task = tasks.find((t) => t.id === suggestion.id);
+    if (project?.id !== suggestion.project || !task || task.version !== suggestion.version) {
+      toast('Task changed. Check the current board.');
+      return;
+    }
+    open('Task', { ...task, status: suggestion.status, detail: suggestion.detail, suggested: true });
+  }
   const visible = cur.messages;
   return (
     <div className={'app ' + (collapsed ? 'collapsed' : '')}>
@@ -700,6 +722,15 @@ function App() {
             </button>
           </div>
           <div className="grow" />
+          {project && (
+            <button className="secondary taskButton" title="Project tasks" onClick={() => open('Tasks')}>
+              <ListChecks />
+              <span>Tasks</span>
+              {tasks.length > 0 && (
+                <small>{tasks.filter((t) => t.status !== 'Done' && t.status !== 'Deferred').length}</small>
+              )}
+            </button>
+          )}
           <button
             className={'secondary modelsButton ' + (once ? 'violet' : '')}
             onClick={() => settingsForm('Models')}
@@ -761,6 +792,9 @@ function App() {
                       <b>{author(m.by)}</b>
                       <time>{time(m.at)}</time>
                       {m.by === 'user' && !m.targets?.length && <span className="flag">Note</span>}
+                      {m.access && m.access !== 'discuss' && (
+                        <span className="flag">{m.access === 'build' ? 'Build' : 'Plan'}</span>
+                      )}
                       {m.blind && <span className="flag">No history</span>}
                       {m.model && (
                         <small title={m.model}>
@@ -850,9 +884,71 @@ function App() {
                     )}
                     {m.activity?.length > 0 && (
                       <details className="activity">
-                        <summary>Activity ({m.activity.length})</summary>
+                        <summary>
+                          Activity ({m.activity.length})
+                          {m.status === 'running' && <span className="liveAction">{m.activity.at(-1)}</span>}
+                        </summary>
                         <pre>{m.activity.join('\n')}</pre>
                       </details>
+                    )}
+                    {m.warning && <div className="warning">{m.warning}</div>}
+                    {m.taskSuggestion && project?.id === m.taskSuggestion.project && (
+                      <button className="secondary" onClick={() => reviewTask(m.taskSuggestion)}>
+                        <ListChecks />
+                        Review {m.taskSuggestion.id} update
+                      </button>
+                    )}
+                    {m.check && (
+                      <div className="checkReport">
+                        <div>
+                          {m.check.runs.map((run: Obj) => (
+                            <span className={run.ok ? 'passed' : 'failed'} key={run.command}>
+                              {run.command === 'npm' ? 'npm test' : run.command} /{' '}
+                              {run.ok ? 'Passed' : 'Failed'}
+                              {run.exitCode != null && ' (' + run.exitCode + ')'}
+                            </span>
+                          ))}
+                        </div>
+                        <small>
+                          {m.check.dependencies
+                            ? 'Installed packages copied'
+                            : 'No installed packages copied'}
+                          {m.check.author ? ' / Proposal by ' + author(m.check.author) : ' / Project check'}
+                        </small>
+                        {m.check.proposal &&
+                          visible.find((x) => x.id === m.check.proposal)?.patch?.check?.at === m.check.at && (
+                            <button
+                              disabled={
+                                !!(
+                                  cur.busy ||
+                                  draft ||
+                                  files.length ||
+                                  edit ||
+                                  quote ||
+                                  independent ||
+                                  review
+                                )
+                              }
+                              className="secondary"
+                              title="Prepare a draft with the latest results and diff. Clear any draft first."
+                              onClick={() => {
+                                reset();
+                                setReview(m.check.proposal);
+                                D(
+                                  '@' +
+                                    m.check.author +
+                                    ' Review the attached check results and your proposed diff. ' +
+                                    (m.check.ok
+                                      ? 'What still needs verification?'
+                                      : 'Diagnose the failure and recommend the smallest correction.'),
+                                );
+                                input.current?.focus();
+                              }}
+                            >
+                              Feedback to {author(m.check.author)}
+                            </button>
+                          )}
+                      </div>
                     )}
                     {m.patch && (
                       <div className="pills">
@@ -877,8 +973,15 @@ function App() {
                           Attach diff for review
                         </button>
                         {m.patch.state === 'pending' && (
-                          <button onClick={() => open('Run checks', { id: m.id, command: 'node' })}>
-                            Run checks
+                          <button
+                            disabled={!!cur.busy}
+                            onClick={() => open('Run checks', { id: m.id, command: 'verify' })}
+                          >
+                            {m.patch.check
+                              ? m.patch.check.ok
+                                ? 'Last check passed / Run again'
+                                : 'Check failed / Run again'
+                              : 'Run checks'}
                           </button>
                         )}
                       </div>
@@ -973,7 +1076,9 @@ function App() {
               <div className="quote">
                 {independent
                   ? 'Independent reply using history before the question'
-                  : 'Proposed diff attached for review'}
+                  : 'Proposal diff' +
+                    (visible.find((m) => m.id === review)?.patch?.check ? ' and latest checks' : '') +
+                    ' attached for review'}
                 <IconButton
                   title="Remove"
                   click={() => {
@@ -1136,6 +1241,12 @@ function App() {
               )}
             </div>
           </div>
+          {checking === active && (
+            <div className="checking">
+              <i className="dot" />
+              Running checks on a temporary copy...
+            </div>
+          )}
           <div className="hint">
             <button className="quiet" onClick={contextOptions} title="Conversation settings">
               ~{estimate.toLocaleString()} tokens{cur.compact ? ' / compacted' : ''} <ChevronDown />
@@ -1155,6 +1266,15 @@ function App() {
                     ? 'Note only. Nobody will reply.'
                     : 'Tag a teammate to start.'}
             </span>
+            {project?.root && (
+              <button
+                className="quiet"
+                onClick={() => act(async () => open('Workspace files', await action('inventory')))}
+              >
+                <FolderOpen />
+                Files
+              </button>
+            )}
             <button className="quiet" onClick={() => open('Decisions')}>
               <BookOpen />
               Decisions
@@ -1178,6 +1298,101 @@ function App() {
               </IconButton>
             </div>
             <div className="fields">
+              {modal === 'Tasks' && (
+                <>
+                  <div className="boardHead">
+                    <div>
+                      <strong>{project?.title}</strong>
+                      <p>
+                        {tasks.filter((t) => t.status === 'Done').length} of {tasks.length} done
+                      </p>
+                    </div>
+                    <button
+                      className="primary"
+                      onClick={() => open('Task', { title: '', status: 'Planned', owner: '', detail: '' })}
+                    >
+                      <Plus />
+                      New task
+                    </button>
+                  </div>
+                  <p>
+                    Shared across project chats. Assignments never start a turn. Select a task to edit it.
+                  </p>
+                  {tasks.length > 0 && (
+                    <div className="boardList">
+                      {tasks.map((task) => (
+                        <button key={task.id} onClick={() => open('Task', task)}>
+                          <div>
+                            <small>
+                              {task.id} / {ownerNames[task.owner]}
+                            </small>
+                            <strong>{task.title}</strong>
+                            {task.detail && <p>{task.detail}</p>}
+                          </div>
+                          <span data-status={task.status}>{task.status}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+              {modal === 'Task' && (
+                <>
+                  {form.suggested && (
+                    <p>Review the suggested update to {form.id}. Saving will replace its status and notes.</p>
+                  )}
+                  {field('title', 'Task title')}
+                  <div className="pair">
+                    <label className="field">
+                      Owner
+                      <select value={form.owner} onChange={(e) => editField('owner', e.target.value)}>
+                        {Object.entries(ownerNames).map(([id, label]) => (
+                          <option key={id} value={id}>
+                            {label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="field">
+                      Status
+                      <select value={form.status} onChange={(e) => editField('status', e.target.value)}>
+                        {taskStates.map((status) => (
+                          <option key={status}>{status}</option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                  {field('detail', 'Notes, blockers and review requests', 4)}
+                </>
+              )}
+              {modal === 'Workspace files' && (
+                <>
+                  <p>
+                    {form.files.length} eligible text files in {project?.title}. Plan and Build work on
+                    copies. Select a path to reference it in your draft.
+                  </p>
+                  {field('query', 'Filter files')}
+                  <div className="workspaceList">
+                    {form.files
+                      .filter((path: string) => path.toLowerCase().includes((form.query || '').toLowerCase()))
+                      .map((path: string) => (
+                        <button
+                          className="row"
+                          key={path}
+                          disabled={!/^[\w./-]+$/.test(path) || !!independent}
+                          onClick={() => {
+                            D((draft ? draft.trimEnd() + ' ' : '') + '#' + path + ' ');
+                            close();
+                            input.current?.focus();
+                          }}
+                        >
+                          <FileText />
+                          {path}
+                        </button>
+                      ))}
+                  </div>
+                </>
+              )}
               {modal === 'Message options' && (
                 <>
                   <button className="row" disabled={cur.busy} onClick={() => quick('pin', { id: form.id })}>
@@ -1312,7 +1527,10 @@ function App() {
                         Preview tracked Git changes
                       </button>
                       {project.write && (
-                        <button className="secondary" onClick={() => open('Run checks', { command: 'node' })}>
+                        <button
+                          className="secondary"
+                          onClick={() => open('Run checks', { command: 'verify' })}
+                        >
                           Run project checks
                         </button>
                       )}
@@ -1394,15 +1612,33 @@ function App() {
                     Native tools run under each client's restrictions. A copy is not a virtual machine. Codex
                     can run sandboxed commands. Original file edits require a separate review.
                   </p>
-                  <label className="toggle">
-                    <input
-                      type="checkbox"
-                      checked={delegation}
-                      onChange={(e) => setDelegation(e.target.checked)}
-                    />
-                    Allow native subagents for this task where supported
-                  </label>
-                  <p>Subagents may use additional quota. This permission ends after this message.</p>
+                  {targets.includes('gemini') && (
+                    <p>
+                      If a command is denied before any detected edits, Gemini can retry once using file
+                      tools. This can use additional quota.
+                    </p>
+                  )}
+                  <details>
+                    <summary>Access for this turn</summary>
+                    {targets.map((id) => (
+                      <p key={id}>
+                        <strong>{author(id)}</strong> {capabilities(id, access, delegation)}
+                      </p>
+                    ))}
+                  </details>
+                  {targets.some((id) => id !== 'gemini') && (
+                    <>
+                      <label className="toggle">
+                        <input
+                          type="checkbox"
+                          checked={delegation}
+                          onChange={(e) => setDelegation(e.target.checked)}
+                        />
+                        Allow native subagents for this task where supported
+                      </label>
+                      <p>Subagents may use additional quota. This permission ends after this message.</p>
+                    </>
+                  )}
                 </>
               )}
               {modal === 'Review changes' && (
@@ -1428,15 +1664,18 @@ function App() {
               {modal === 'Run checks' && (
                 <>
                   <p>
-                    Run trusted tests on a temporary text copy {form.id ? 'with the proposed diff' : ''}. The
-                    macOS sandbox blocks network access. Installed project dependencies are excluded. The
-                    output will be added to this chat.
+                    Run trusted code in a disposable copy of {project?.title}
+                    {form.id ? ' with this proposal applied' : ''}. Node checks copy installed packages
+                    without downloading any. Node tests can use one assigned localhost port. Other network
+                    access is blocked. Output is added to this chat and can reach participants.
                   </p>
                   <select
                     aria-label="Test command"
                     value={form.command}
                     onChange={(e) => editField('command', e.target.value)}
                   >
+                    <option value="verify">npm test + npm run build</option>
+                    <option value="build">npm run build</option>
                     <option value="node">node --test</option>
                     <option value="npm">npm test --offline</option>
                     <option value="python">python3 -m unittest discover</option>
@@ -1812,14 +2051,26 @@ function App() {
             </div>
             <div className="buttons">
               <button className="secondary" onClick={close}>
-                {['Connections', 'Context'].includes(modal) ? 'Close' : 'Cancel'}
+                {['Connections', 'Context', 'Tasks', 'Workspace files'].includes(modal) ? 'Close' : 'Cancel'}
               </button>
-              {!['Context', 'Connections', 'Decisions', 'Message options'].includes(modal) && (
+              {![
+                'Context',
+                'Connections',
+                'Decisions',
+                'Message options',
+                'Tasks',
+                'Workspace files',
+              ].includes(modal) && (
                 <button
                   className="primary"
                   disabled={working}
                   onClick={() =>
                     act(async () => {
+                      if (modal === 'Task') {
+                        await action('task', { project: project?.id, task: form });
+                        open('Tasks');
+                        return;
+                      }
                       if (modal === 'Conversation') await action('preferences', form);
                       else if (modal === 'Compact history') await action('summary', form);
                       else if (modal === 'Decision') await action('decision', form);
@@ -1841,7 +2092,13 @@ function App() {
                         await action('patch', { id: form.id, confirm: true, reverse: form.reverse });
                       else if (modal === 'Run checks') {
                         close();
-                        await action('check', form);
+                        setChecking(active);
+                        follow.current = true;
+                        try {
+                          await action('check', form);
+                        } finally {
+                          setChecking('');
+                        }
                         return;
                       } else if (modal === 'Git review') {
                         F([...files, form]);

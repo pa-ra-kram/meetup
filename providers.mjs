@@ -18,6 +18,8 @@ export function baseEnv() {
   );
 }
 function failure(id, details) {
+  if (id === 'gemini' && /permission|auto-denied|dangerously-skip-permissions/i.test(details))
+    return 'Gemini was denied a tool. Use file tools or attach the relevant source. Shell commands remain disabled.';
   if (/eligibility|verify your account/i.test(details))
     return 'Google needs verification. Run the Antigravity CLI usage command in Terminal.';
   if (/quota|rate.?limit|usage.?limit|429/i.test(details)) return 'Provider usage limit reached. Try later.';
@@ -210,30 +212,7 @@ export async function run(id, prompt, settings, images, signal, update, runtime 
                 ? raw.session_id
                 : raw.result?.conversation_id || raw.conversation_id;
           if (persistent && typeof key === 'string' && /^[a-zA-Z0-9_-]{8,128}$/.test(key)) session = key;
-          if (activity) {
-            if (
-              raw.item?.type &&
-              ['command_execution', 'file_change', 'collab_tool_call', 'mcp_tool_call'].includes(
-                raw.item.type,
-              )
-            )
-              activity(
-                [raw.item.type, raw.item.tool, raw.item.command, raw.item.status]
-                  .filter(Boolean)
-                  .join(' ')
-                  .slice(0, 300),
-              );
-            if (raw.type === 'assistant')
-              for (const t of raw.message?.content || [])
-                if (t.type === 'tool_use')
-                  activity(
-                    [t.name, t.input?.description, t.input?.file_path]
-                      .filter(Boolean)
-                      .join(' ')
-                      .slice(0, 300),
-                  );
-            if (raw.step_update?.tool_name) activity(raw.step_update.tool_name);
-          }
+          if (activity) for (const line of toolActivity(raw, folder)) activity(line);
           const event = decode(id, raw);
           if (event.error) error = String(event.error);
           if (event.usage) usage = event.usage;
@@ -247,7 +226,44 @@ export async function run(id, prompt, settings, images, signal, update, runtime 
       p.stdin.end(input + '\n');
       const code = await exit;
       if (signal.aborted) throw Error('Stopped');
-      if (code !== 0 || !answer.trim()) throw Error(failure(id, error || details));
+      if (code !== 0 || !answer.trim()) {
+        const denied =
+          id === 'gemini' &&
+          native &&
+          /command.{0,90}(?:permission|denied)|permission.{0,90}command|run_command.{0,90}blocked/i.test(
+            error + ' ' + details,
+          );
+        if (denied) {
+          const warning = 'Gemini tried a blocked command. No command permission was granted.';
+          activity?.(warning);
+          // Never repeat an edit. Keep partial files for human review.
+          const modified = runtime.hasChanges?.();
+          if (modified && build)
+            return {
+              text: answer.trim() || 'Work stopped after a tool denial.',
+              warning: warning + ' Inspect the incomplete proposal before using it.',
+              usage,
+            };
+          if (!runtime.recovery && runtime.dir && runtime.hasChanges && !modified) {
+            clearTimeout(timer);
+            signal.removeEventListener('abort', kill);
+            activity?.('Retrying once using only file tools');
+            update('');
+            const result = await run(
+              id,
+              prompt +
+                '\nA shell command was denied. Retry using only read_file and supported file tools in the current workspace. Do not call run_command. If unable to proceed, explain the missing input in plain text.',
+              settings,
+              images,
+              signal,
+              update,
+              { ...runtime, recovery: true },
+            );
+            return { ...result, warning: result.warning || warning + ' Retried with file tools.' };
+          }
+        }
+        throw Error(failure(id, error || details));
+      }
       return { text: answer, usage, session };
     } finally {
       clearTimeout(timer);
@@ -300,4 +316,35 @@ export async function status() {
     }),
   );
   return Object.fromEntries(groups);
+}
+
+export function toolActivity(raw, folder) {
+  const events = [];
+  const item = raw.item;
+  function add(...parts) {
+    const text = parts
+      .filter((s) => typeof s === 'string' && s)
+      .join(' ')
+      .replaceAll(folder + '/', '')
+      .replace(/\s+/g, ' ')
+      .slice(0, 280);
+    if (text) events.push(text);
+  }
+  if (item?.type === 'command_execution') add('Command', item.status, item.command);
+  if (item?.type === 'file_change')
+    for (const change of item.changes || []) add('Edit', item.status, change.path);
+  if (['collab_tool_call', 'mcp_tool_call'].includes(item?.type)) add(item.type, item.tool, item.status);
+  if (raw.type === 'assistant' && Array.isArray(raw.message?.content))
+    for (const t of raw.message.content) {
+      if (t.type === 'tool_use')
+        add(t.name, t.input?.file_path || t.input?.path || t.input?.pattern || t.input?.description);
+    }
+  const step = raw.step_update;
+  if (step?.tool_name)
+    add(
+      step.tool_name,
+      step.tool_input?.path || step.tool_input?.file_path || step.tool_input?.target_file,
+      step.status,
+    );
+  return events;
 }

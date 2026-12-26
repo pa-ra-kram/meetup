@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { summarySource, extractSummary, ids, people } from './core.mjs';
-import { indexFiles, showPatch, applyPatch, gitReview, runCheck } from './workspace.mjs';
+import { summarySource, extractSummary, ids, people, taskStates, taskOwners } from './core.mjs';
+import { workspacePaths, indexFiles, showPatch, applyPatch, gitReview, runCheck } from './workspace.mjs';
 import { folder } from './tools.mjs';
 export async function actions(
   action,
@@ -12,11 +12,12 @@ export async function actions(
     if (!ok) throw Error(error);
   }
   const message = r.messages.find((m) => m.id === b.id);
-  const note = (by, text) => {
-    r.messages.push({ by, text, at: Date.now(), id: randomUUID(), note: true });
+  const note = (by, text, extra = {}) => {
+    r.messages.push({ by, text, at: Date.now(), id: randomUUID(), note: true, ...extra });
     r.updated = Date.now();
     persist(r);
   };
+  if (action === 'inventory') return { files: workspacePaths(project) };
   if (action === 'paths') {
     if (!project?.root) return [];
     const paths = indexFiles(folder(project.root)).filter((s) => /^[\w./-]+$/.test(s));
@@ -38,6 +39,39 @@ export async function actions(
       controllers.delete(r.id);
       notify();
     }
+  }
+  if (action === 'task') {
+    check(project && b.project === project.id, 'The project changed. Reopen Tasks.');
+    const { id, title, detail = '', owner = '', status } = b.task || {};
+    check(
+      typeof title === 'string' &&
+        title.trim() &&
+        title.length <= 160 &&
+        typeof detail === 'string' &&
+        detail.length <= 800 &&
+        typeof owner === 'string' &&
+        Object.hasOwn(taskOwners, owner) &&
+        taskStates.includes(status),
+      'Check task title, owner, status and notes.',
+    );
+    const tasks = (project.tasks ??= []);
+    const current = tasks.find((t) => t.id === id);
+    check(!id || (current && current.version === b.task.version), 'Task changed. Reopen it before saving.');
+    check(current || tasks.length < 100, 'This board holds up to 100 tasks.');
+    const task = {
+      id: current?.id || 'T' + (tasks.length + 1),
+      title: title.trim(),
+      owner,
+      status,
+      detail: detail.trim(),
+      version: (current?.version || 0) + 1,
+      updated: Date.now(),
+    };
+    if (current) Object.assign(current, task);
+    else tasks.push(task);
+    save('projects', projects);
+    notify();
+    return task;
   }
   if (action === 'pin') {
     check(message);
@@ -61,6 +95,7 @@ export async function actions(
       delete m.request;
       delete m.patch;
       delete m.scope;
+      delete m.taskSuggestion;
     }
     rooms.push(fork);
     persist(fork);
@@ -185,8 +220,17 @@ export async function actions(
       );
     return busy(async (signal) => {
       const result = await runCheck(project, batch, b.command, signal);
-      note('tool', result);
-      return { text: result };
+      const { text, ...checkResult } = result;
+      const report = {
+        ...checkResult,
+        at: Date.now(),
+        command: b.command,
+        proposal: b.id,
+        author: batch ? message.by : undefined,
+      };
+      if (batch) message.patch.check = report;
+      note('tool', text, { check: report });
+      return result;
     });
   }
   throw Error('Unknown action.');

@@ -75,7 +75,25 @@ Review the activity and diff on the reply. Attach the diff to a message for anot
 
 The workspace copy is limited to 2,500 UTF-8 text files, 120 KB per file and 20 MB total. It skips hidden files, common secret names, symlinks and typical dependency and build folders. In Git projects it uses tracked and non-ignored untracked files. Filters cannot identify every secret. Build proposals cover creations and modifications, up to 100 files and 2 MB per proposal. Deletions and binary edits are excluded.
 
-**Run checks** uses macOS `sandbox-exec` with network access denied and a temporary copy. Available checks are `node --test`, `npm test --offline` and `python3 -m unittest discover`. Tests requiring installed project dependencies may fail. Output becomes part of the chat. **Preview tracked Git changes** compares tracked files to HEAD and lets you inspect the diff before attaching it.
+## Coordinate work
+
+Open **Tasks** in a project chat to assign a task, set its status and record blockers or review requests. The board is shared across that project's chats, including turns with **No history**. An assignment never starts a turn. Participants can suggest updates to existing tasks. Review the proposed status and notes before saving. If someone changed the task, reopen it first.
+
+Use **Files** below the composer to search eligible text files and insert a reference. Plan and Build prompts identify the current mode, the participant's native permissions, and up to 200 paths from the temporary copy. **Activity** shows client-reported operations, which can omit details. If Gemini hits a command denial with no detected edits, Meetup can retry once using file tools with unchanged permissions. This may use additional quota. Eligible partial edits are retained for review when a denied command interrupts a Build.
+
+## Verify a proposal on macOS
+
+1. Choose **Run checks** on a pending proposal. Use **Run project checks** in conversation settings to check the checkout alone.
+2. Select the combined npm test and build check, or choose a single command.
+3. Review the result and exit code for each command in the chat. Expand the output for diagnostics.
+4. Use **Feedback to** on the latest proposal check to prepare a message to its author. Inspect the draft before sending. The draft includes the diff and latest output. Other reviewers can receive both via **Attach diff for review**.
+5. Inspect the proposed changes before applying them. A successful check describes that run only. Rerun checks if other files change.
+
+The runner uses `sandbox-exec` on a disposable text copy, with a separate copy of locally installed `node_modules` for Node checks. Install dependencies in the checkout first. It does not install packages or verify lockfile consistency. Use trusted projects only. Test scripts are executable code and their output becomes shared chat history.
+
+Available commands are `node --test`, `npm test --offline`, `npm run build --offline` and `python3 -m unittest discover`. Each has a 90 second timeout. Node tests may bind and connect to a single temporary localhost port via `MEETUP_TEST_PORT`. Other network access is denied. macOS blocks nested sandboxes, so the sandbox integration test runs only in the host suite and reports a skip during in-app verification.
+
+**Preview tracked Git changes** compares tracked files to HEAD and lets you inspect the diff before attaching it.
 
 ## Connect tools
 

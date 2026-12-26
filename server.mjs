@@ -1,5 +1,5 @@
 import { actions } from './actions.mjs';
-import { copyProject, referenced, showPatch } from './workspace.mjs';
+import { copyProject, referenced, showPatch, workspacePaths } from './workspace.mjs';
 import http from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
@@ -17,6 +17,7 @@ import {
   extractSummary,
   textSize,
   requestFrom,
+  taskSuggestion,
   promptFor,
 } from './core.mjs';
 import { catalog, mcp, folder, fileAction } from './tools.mjs';
@@ -118,7 +119,7 @@ export function start(port = 4317, infer = run) {
   const origin = 'http://127.0.0.1:' + port;
   const projectOf = (r) => projects.find((p) => p.id === r.project);
   const closed = new Set();
-  function context(id, r, past, current, options = {}) {
+  function context(id, r, past, current, options = {}, paths) {
     const project = projectOf(r);
     const mode = current.access || 'discuss';
     const tools = catalog(project, connections, mode, id);
@@ -150,7 +151,18 @@ export function start(port = 4317, infer = run) {
     const index = previous?.key === key ? past.findIndex((m) => m.id === previous.cursor) : -1;
     const resume = index >= 0 ? previous.session : undefined;
     const history = resume ? past.slice(index + 1) : current.blind ? past : compactView(r, past);
-    const prompt = promptFor(id, history, current, settings, project, r, tools, mode, current.delegation);
+    const prompt = promptFor(
+      id,
+      history,
+      current,
+      settings,
+      project,
+      r,
+      tools,
+      mode,
+      current.delegation,
+      mode === 'discuss' ? [] : (paths ?? workspacePaths(project)),
+    );
     return { prompt, history, key, resume, persistent: mayResume ? r.id + '-' + id : undefined };
   }
   function prepareFiles(r, b) {
@@ -160,6 +172,14 @@ export function start(port = 4317, infer = run) {
           .find((m) => m.id === b.independent)
           ?.files?.filter((f) => f.ref && b.files?.some((x) => x.ref && x.name === f.name)) || []
       : referenced(projectOf(r), b.text || '');
+    if (b.review) {
+      const m = r.messages.find((x) => x.id === b.review);
+      const batch = get('patch/' + m?.id);
+      must(m?.patch && batch?.project === r.project && batch.root === projectOf(r)?.root, 'Missing patch.');
+      files.push({ name: 'review.diff', text: showPatch(batch) });
+      const lastCheck = r.messages.findLast((x) => x.check?.proposal === m.id);
+      if (lastCheck) files.push({ name: 'checks.txt', text: lastCheck.text });
+    }
     return [...files, ...refs];
   }
   function earlier(r, b) {
@@ -221,7 +241,9 @@ export function start(port = 4317, infer = run) {
         if (ctl.signal.aborted) throw Error('Stopped');
         m.status = 'running';
         persist(r);
-        const ctx = context(m.by, r, prior, user, choices);
+        m.access = user.access;
+        if (user.access !== 'discuss') workspace = copyProject(projectOf(r));
+        const ctx = context(m.by, r, prior, user, choices, workspace?.paths);
         // A cancelled or failed turn can leave a partial transcript in the CLI.
         if (ctx.resume) {
           const key = 'sessions/' + r.id;
@@ -238,15 +260,15 @@ export function start(port = 4317, infer = run) {
           }
         };
         if (user.access !== 'discuss') {
-          workspace = copyProject(projectOf(r));
-          activity('Opened a temporary project copy in ' + user.access + ' mode');
+          activity('Temporary ' + user.access + ' workspace ready with ' + workspace.paths.length + ' files');
         }
         if (ctx.resume) activity('Resumed prior client session');
         const runtime = {
           dir: workspace?.dir,
+          hasChanges: workspace ? () => workspace.changed() : undefined,
           activity,
           mode: user.access,
-          delegation: user.delegation,
+          delegation: user.delegation && m.by !== 'gemini',
           resume: ctx.resume,
           persistent: ctx.persistent,
         };
@@ -292,6 +314,8 @@ export function start(port = 4317, infer = run) {
           } else activity('No eligible text changes');
         }
         Object.assign(m, { text: result.text, usage: result.usage, status: 'done' });
+        m.taskSuggestion = taskSuggestion(m.text, projectOf(r));
+        if (result.warning) m.warning = result.warning;
         if (m.text.length < 200000) m.suggestion = m.text.match(/^Suggested memory:\s*(.+)$/im)?.[1];
         const req = requestFrom(m.text);
         if (req && catalog(projectOf(r), connections, user.access, m.by).some((t) => t.name === req.tool)) {
@@ -345,12 +369,7 @@ export function start(port = 4317, infer = run) {
       must(access !== 'build' || projectOf(r).write, 'Enable reviewed changes first.');
       must(b.nativeConfirmed === true, 'Confirm native access for this turn.');
     }
-    if (b.review) {
-      const m = r.messages.find((x) => x.id === b.review);
-      const batch = get('patch/' + m?.id);
-      must(m?.patch && batch?.project === r.project && batch.root === projectOf(r)?.root, 'Missing patch.');
-      files.push({ name: 'review.diff', text: showPatch(batch) });
-    }
+
     must(text || files.length, 'Enter a message.');
     must(text.length <= 200000, 'Message exceeds 200,000 characters.');
     const last = r.messages.findLast((x) => x.by === 'user');
@@ -435,6 +454,7 @@ export function start(port = 4317, infer = run) {
     }
     if (action === 'project') {
       const p = b.project;
+      delete p.tasks;
       must(
         !p.id || !rooms.some((x) => x.project === p.id && jobs.has(x.id)),
         'Wait for the project replies to finish.',
@@ -489,7 +509,13 @@ export function start(port = 4317, infer = run) {
       const size =
         textSize(compactView(r, r.messages)) +
         Buffer.byteLength(
-          settings.profile + settings.memory + settings.rules + r.rules + (projectOf(r)?.rules || ''),
+          settings.profile +
+            settings.memory +
+            settings.rules +
+            r.rules +
+            (projectOf(r)?.rules || '') +
+            (projectOf(r)?.memory || '') +
+            JSON.stringify(projectOf(r)?.tasks || []),
         );
       return { ...r, estimated: Math.ceil(size / 4), busy: jobs.has(r.id) };
     }
@@ -518,17 +544,12 @@ export function start(port = 4317, infer = run) {
         mode: b.mode,
         text: (b.text || '').trim(),
         files: prepareFiles(r, b),
-        access: b.access,
+        access: b.access || 'discuss',
         delegation: b.delegation,
         blind: b.blind,
         independent: b.independent,
       };
-      if (b.review) {
-        const m = r.messages.find((x) => x.id === b.review);
-        const batch = get('patch/' + m?.id);
-        must(m?.patch && batch?.project === r.project && batch.root === projectOf(r)?.root, 'Missing patch.');
-        current.files.push({ name: 'review.diff', text: showPatch(batch) });
-      }
+
       const q = r.messages.find((x) => x.id === b.quote);
       if (q) current.quote = { by: q.by, text: q.text.slice(0, 1600) };
       const compact = autoSummary(r, past, current);

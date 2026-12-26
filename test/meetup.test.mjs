@@ -11,7 +11,7 @@ const tmp = fs.mkdtempSync(join(fs.realpathSync(tmpdir()), 'meetup-test-'));
 process.env.MEETUP_HOME = join(tmp, 'data');
 const { start } = await import('../server.mjs');
 const { fileAction, catalog, mcp } = await import('../tools.mjs');
-const port = randomInt(40000, 50000),
+const port = Number(process.env.MEETUP_TEST_PORT) || randomInt(40000, 50000),
   origin = 'http://127.0.0.1:' + port;
 let server, room;
 const calls = [];
@@ -29,6 +29,8 @@ async function fake(id, prompt, settings, images, signal, update, runtime = {}) 
     await new Promise((res, rej) => signal.addEventListener('abort', () => rej(Error('stopped'))));
   if (prompt.endsWith('WRITE"}')) return { text: fixture };
   if (prompt.endsWith('FAIL"}')) throw Error('Unavailable');
+  if (prompt.endsWith('SUGGEST"}'))
+    return { text: 'Suggested task: {"id":"T1","status":"Review","detail":"Check the diff"}' };
   if (runtime.persistent) return { text: 'Saved reply', session: 'fixture-123' };
   update('Thinking');
   return { text: 'From ' + id + ' @claude' };
@@ -361,13 +363,6 @@ test('build changes require approval and preserve later user edits on apply and 
   assert.equal(fs.existsSync(created), false);
   assert.equal(fs.readFileSync(file, 'utf8'), 'New version');
   assert.match((await api('patch', { id })).diff, /Proposed/);
-  if (process.platform === 'darwin') {
-    fs.writeFileSync(
-      join(root, 'check.test.js'),
-      "require('node:assert').equal(require('node:fs').readFileSync('note.txt','utf8'),'Proposed')",
-    );
-    assert.match((await api('check', { id, command: 'node' })).text, /^Passed/);
-  }
   const change = (reverse = false) => api('patch', { id, confirm: true, reverse });
   fs.writeFileSync(file, 'edited');
   await assert.rejects(change(), /changed/);
@@ -399,7 +394,7 @@ test('Git review and # references exclude ignored, sensitive and symlinked files
   fs.mkdirSync(dir);
   const git = (...args) =>
     execFileSync('git', ['-C', dir, ...args], {
-      env: { PATH: process.env.PATH, HOME: tmp, GIT_CONFIG_NOSYSTEM: '1' },
+      env: { PATH: process.env.PATH, HOME: tmp, TMPDIR: tmp, GIT_CONFIG_NOSYSTEM: '1' },
     });
   git('init', '-q');
   fs.writeFileSync(join(dir, '.gitignore'), 'untracked.txt\n');
@@ -415,4 +410,171 @@ test('Git review and # references exclude ignored, sensitive and symlinked files
   assert.throws(() => referenced({ root: dir }, '#untracked.txt'), /No accessible/);
   assert.match(gitReview({ root: dir }).text, /changed/);
   assert.doesNotMatch(gitReview({ root: dir }).text, /never-share/);
+});
+
+test(
+  'macOS checks run on proposed files, isolate packages and restrict network access',
+  {
+    skip:
+      process.platform !== 'darwin'
+        ? 'Requires macOS'
+        : process.env.MEETUP_TEST_PORT
+          ? 'macOS denies nested sandbox-exec. Run this check in the host suite.'
+          : false,
+  },
+  async () => {
+    const dir = join(tmp, 'checks');
+    const dep = join(dir, 'node_modules', 'example', 'index.js');
+    fs.mkdirSync(join(dir, 'node_modules', 'example'), { recursive: true });
+    fs.writeFileSync(dep, "module.exports='isolated'");
+    fs.writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({ scripts: { test: 'node verify.js', build: 'node -e "process.exit(7)"' } }),
+    );
+    fs.writeFileSync(join(dir, 'note.txt'), 'Before');
+    fs.writeFileSync(
+      join(dir, 'verify.js'),
+      `
+ const fs=require('node:fs'),assert=require('node:assert/strict'),net=require('node:net');
+ assert.equal(require('example'),'isolated');
+ fs.writeFileSync(require.resolve('example'),'modified');
+ assert.equal(fs.readFileSync('note.txt','utf8'),'Proposed');
+ const server=net.createServer(c=>c.end('ready'));
+ const port=Number(process.env.MEETUP_TEST_PORT);
+ server.listen(port,'127.0.0.1',()=>{
+ net.connect(port,'127.0.0.1').on('data',data=>assert.equal(data.toString(),'ready')).on('close',()=>server.close());
+ });
+ net.connect(4317,'127.0.0.1').on('connect',()=>assert.fail('unexpected access')).on('error',e=>assert.equal(e.code,'EPERM'));
+ `,
+    );
+    const p = await api('project', { project: { title: 'Check fixtures', root: dir, write: true } });
+    room = (await api('new', { project: p.id })).id;
+    await api('send', { text: '@gemini propose', access: 'build', nativeConfirmed: true });
+    const id = (await api('chat')).messages.at(-1).id;
+    const result = await api('check', { id, command: 'verify' });
+    assert.equal(result.runs[0].ok, true, result.text);
+    assert.equal(result.runs[1].ok, false);
+    assert.equal(result.runs[1].exitCode, 7);
+    assert.equal(result.ok, false);
+    const messages = (await api('chat')).messages;
+    assert.equal(messages.at(-1).check.proposal, id);
+    assert.equal(messages.at(-1).check.author, 'gemini');
+    assert.equal(messages.at(-2).patch.check.ok, false);
+    const ctx = await api('context', { text: '@gemini explain', review: id, blind: true });
+    assert.match(ctx.prompt, /checks.txt/);
+    assert.match(ctx.prompt, /review.diff/);
+    assert.match(ctx.prompt, /exit 7/);
+    assert.match(ctx.prompt, /Proposed/);
+    assert.equal(fs.readFileSync(dep, 'utf8'), "module.exports='isolated'");
+    assert.equal(fs.readFileSync(join(dir, 'note.txt'), 'utf8'), 'Before');
+    await assert.rejects(api('check', { id, command: 'anything' }), /Unsupported/);
+  },
+);
+
+test('board spans project chats, rejects stale edits and keeps suggestions pending', async () => {
+  const project = await api('project', { project: { title: 'Board' } });
+  const another = (await api('new', { project: project.id })).id;
+  room = (await api('new', { project: project.id })).id;
+  const create = (task) => api('task', { project: project.id, task });
+  const initial = await create({ title: 'Check workspace', owner: 'claude', status: 'Ready' });
+  await assert.rejects(create({ ...initial, owner: 'invalid' }), /owner/);
+  await api('send', { text: '@claude SUGGEST' });
+  const m = (await api('chat')).messages.at(-1);
+  assert.equal(m.taskSuggestion.id, 'T1');
+  assert.equal(m.taskSuggestion.status, 'Review');
+  const read = async () => (await api('state')).projects.find((p) => p.id === project.id).tasks;
+  assert.deepEqual(await read(), [initial]);
+  await create({ ...initial, ...m.taskSuggestion });
+  await assert.rejects(create({ ...initial, status: 'Done' }), /Task changed/);
+  await api('project', { project: { ...project, title: 'Renamed', tasks: [] } });
+  await shutdown();
+  await launch();
+  assert.equal((await read())[0].status, 'Review');
+  const context = await api('context', { room: another, text: '@gemini', blind: true });
+  assert.match(context.prompt, /Check the diff/);
+  assert.match(context.prompt, /Check workspace/);
+  const unrelated = (await api('new')).id;
+  assert.doesNotMatch((await api('context', { room: unrelated, text: '@claude' })).prompt, /Check workspace/);
+  await assert.rejects(
+    api('task', { room: unrelated, project: project.id, task: initial }),
+    /project changed/,
+  );
+});
+
+test('mode previews describe native capabilities and actual workspace inventory', async () => {
+  const dir = join(tmp, 'inventory');
+  fs.mkdirSync(dir);
+  fs.writeFileSync(join(dir, 'index.js'), 'source');
+  fs.writeFileSync(join(dir, 'big.txt'), 'x'.repeat(120001));
+  fs.writeFileSync(join(dir, '.env'), 'private');
+  const project = await api('project', { project: { title: 'Files', root: dir, write: true } });
+  room = (await api('new', { project: project.id })).id;
+  assert.deepEqual((await api('inventory')).files, ['index.js']);
+  const preview = async (id, access) =>
+    (await api('context', { text: '@' + id + ' inspect', access })).prompt;
+  assert.doesNotMatch(await preview('claude', 'discuss'), /Workspace inventory/);
+  assert.match(await preview('claude', 'plan'), /Plan mode.*No Bash/);
+  assert.match(await preview('chatgpt', 'build'), /Build mode.*sandboxed shell/);
+  const prompt = await preview('gemini', 'build');
+  assert.match(prompt, /Never call run_command/);
+  assert.match(prompt, /Workspace inventory.*index.js/);
+  assert.doesNotMatch(prompt, /big.txt|\.env/);
+  await api('send', { text: '@gemini inspect', access: 'build', nativeConfirmed: true });
+  assert.equal(calls.at(-1).prompt, prompt);
+});
+
+test('a denied command retries once without wider permissions and preserves partial edits', async () => {
+  const { run, bins, toolActivity } = await import('../providers.mjs');
+  const dir = join(tmp, 'denial');
+  fs.mkdirSync(dir);
+  const script = join(tmp, 'client.cjs');
+  fs.writeFileSync(
+    script,
+    `#!/usr/bin/env node
+ const fs=require('node:fs');
+ const input=fs.readFileSync(0,'utf8');
+ if(!process.argv.some(s=>s.includes('"deny":["run_command"]')))process.exit(4);
+ fs.appendFileSync('calls','x');
+ if(input.includes('A shell command was denied')&&!input.includes('repeat-denial')){
+ console.log(JSON.stringify({event:'result',result:{response:'recovered'}}));
+ }else{
+ console.error('a tool required the "command" permission and was auto-denied');
+ process.exitCode=1;
+ }`,
+    { mode: 0o700 },
+  );
+  const original = bins.gemini;
+  const activity = [];
+  const send = (prompt, changed) =>
+    run('gemini', prompt, defaults, [], new AbortController().signal, () => {}, {
+      mode: 'build',
+      dir,
+      hasChanges: () => changed,
+      activity: (s) => activity.push(s),
+    });
+  try {
+    bins.gemini = script;
+    const recovered = await send('inspect', false);
+    assert.equal(recovered.text, 'recovered');
+    assert.match(recovered.warning, /Retried/);
+    assert.equal(activity.filter((s) => s.includes('Retrying')).length, 1);
+    const partial = await send('partial', true);
+    assert.match(partial.warning, /incomplete proposal/);
+    await assert.rejects(send('repeat-denial', false), /denied a tool/);
+    assert.equal(fs.readFileSync(join(dir, 'calls'), 'utf8'), 'xxxxx');
+    assert.deepEqual(
+      toolActivity(
+        {
+          type: 'assistant',
+          message: {
+            content: [{ type: 'tool_use', name: 'Read', input: { file_path: join(dir, 'index.js') } }],
+          },
+        },
+        dir,
+      ),
+      ['Read index.js'],
+    );
+  } finally {
+    bins.gemini = original;
+  }
 });

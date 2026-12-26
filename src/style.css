@@ -1026,3 +1026,90 @@ summary {
     height: auto;
   }
 }
+
+.boardHead,
+.boardList button,
+.checking,
+.checkReport > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.boardHead,
+.boardList button {
+  justify-content: space-between;
+}
+.boardList button {
+  width: 100%;
+  text-align: left;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  padding: 14px 6px;
+}
+.boardList button div {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+.boardList small,
+.checkReport small {
+  color: #6c6c77;
+  font-size: 12px;
+}
+.boardList span,
+.checkReport span {
+  white-space: nowrap;
+  padding: 4px 8px;
+  color: #595473;
+  background: var(--soft);
+  font-size: 12px;
+  border-radius: 7px;
+}
+.boardList span[data-status='Ready'],
+.boardList span[data-status='Review'],
+.boardList span[data-status='In progress'] {
+  color: #5837c5;
+  background: #ede9ff;
+}
+.boardList span[data-status='Blocked'],
+.checkReport .failed {
+  color: #93381f;
+  background: #ffede5;
+}
+.boardList span[data-status='Done'],
+.checkReport .passed {
+  color: #14674c;
+  background: #def6ed;
+}
+.checkReport {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  margin: 8px 0;
+}
+.checkReport > div {
+  flex-wrap: wrap;
+}
+.checking,
+.liveAction {
+  color: var(--purple);
+  font-size: 12px;
+  margin: 6px;
+}
+.liveAction {
+  overflow-wrap: anywhere;
+}
+.workspaceList .row {
+  overflow-wrap: anywhere;
+  white-space: normal;
+  text-align: left;
+}
+.taskButton small {
+  color: var(--purple);
+}
+@media (max-width: 970px) {
+  .taskButton span {
+    display: none;
+  }
+}
