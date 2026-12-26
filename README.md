@@ -63,13 +63,23 @@ The clients used during development were Codex CLI 0.180.0-alpha.5.1, Claude Cod
 
 Create a project and select a trusted, specific folder. Type `#` to find a file or directory, then press Tab. Check the context before sharing source. References such as `#src/app.tsx` and `#src/` attach up to 25 text files and 200 KB per message.
 
-| Mode | What happens |
-| --- | --- |
-| Discuss | Chat with the selected context. Participants can propose file or MCP actions for individual review. |
-| Plan | Confirm temporary access to inspect an eligible text copy of the project. No changes are applied. |
-| Build | Enable reviewed changes in project settings. Confirm a temporary working copy for the turn. Inspect proposed edits and new files before applying them. |
+**Auto** is the default for each message. Check the composer for the recipient, selected mode and whether edits will apply locally. Select Discuss, Plan or Build to override it for one turn. Choosing a mode never invites a reply.
 
-Native subagents are optional for a single Plan or Build turn where the client supports them. Codex can run sandboxed commands. Claude has a restricted set of file tools. Gemini uses Antigravity's sandbox and edit settings. Capabilities differ between clients. A working copy does not isolate an untrusted project or CLI from the host.
+| Mode | Example | What happens |
+| --- | --- | --- |
+| Discuss | `@all What do you think of this idea?` | Chat using the shared context. File and MCP requests require individual approval. |
+| Plan | `@gemini Review the existing implementation` | Inspect an eligible text copy of the project without changing the original. |
+| Build | `@claude Implement the fix` | Edit a temporary copy. The project permission controls what reaches the original. |
+
+Auto uses local English language rules, with no extra provider call. For a short follow-up such as `Go ahead` it checks the previous human request and the last completed reply for a specific offer to implement it. Ambiguous phrasing can be misclassified. Use an explicit instruction or override when needed. With no folder, Auto stays in Discuss.
+
+Choose **Project permission** in the project settings. Saving a permission lets addressed participants inspect eligible project text through Plan and Build across the project's chats. This can share sensitive content with providers. Older projects keep per-turn confirmation until you choose a permission.
+
+- **Read only** limits implementation requests to inspection and disables MCP requests.
+- **Review changes** keeps proposed edits pending until you inspect and apply the diff.
+- **Trusted project** saves a checkpoint and automatically applies eligible text edits from an explicit Build request. Check for **Applied automatically** on the reply. Conflicts, partial results with warnings, possible deletions and large truncations stay under review. Use one implementer at a time for overlapping work. Choose Sequential if later participants should see applied changes.
+
+MCP actions and checks still require approval. Automatic edits do not commit, publish or deploy. Use the shield beside the mode selector to allow native subagents for a single Plan or Build turn where supported. Codex can run sandboxed commands. Claude has a restricted set of file tools. Gemini uses Antigravity's sandbox and edit settings. Capabilities differ between clients. A working copy does not isolate an untrusted project or CLI from the host.
 
 Review the activity and diff on the reply. Attach the diff to a message for another opinion or run a supported check against the proposed copy. **Apply changes** and **Review undo** check affected files against saved contents. If a file has changed, review a fresh proposal. Undo covers Meetup file edits only. It cannot reverse remote actions or arbitrary command effects.
 
@@ -83,7 +93,7 @@ Use **Files** below the composer to search eligible text files and insert a refe
 
 ## Verify a proposal on macOS
 
-1. Choose **Run checks** on a pending proposal. Use **Run project checks** in conversation settings to check the checkout alone.
+1. Choose **Run checks** on a pending proposal or applied edit. Applied files must still match their checkpoint. Use **Run project checks** in conversation settings to check the checkout alone.
 2. Select the combined npm test and build check, or choose a single command.
 3. Review the result and exit code for each command in the chat. Expand the output for diagnostics.
 4. Use **Feedback to** on the latest proposal check to prepare a message to its author. Inspect the draft before sending. The draft includes the diff and latest output. Other reviewers can receive both via **Attach diff for review**.
@@ -100,7 +110,7 @@ Available commands are `node --test`, `npm test --offline`, `npm run build --off
 1. Open **Connections**.
 2. Add a trusted Notion, GitHub, HTTP or local MCP server.
 3. Complete sign-in if prompted.
-4. Enable reviewed actions in the project.
+4. Choose **Review changes** or **Trusted project** in the project settings.
 5. Select the server and participants allowed to request tools.
 6. Review the exact tool and arguments before approving each request.
 
@@ -126,4 +136,4 @@ launchctl bootout gui/$(id -u)/local.meetup.chat
 
 Run `npm test` for offline regression tests, then `npm run build` for type checking and the production bundle. The tests use disposable data and simulated replies. They do not require provider accounts. The local MCP fixture exercises the SDK transport.
 
-The React client lives in `src/`. The Node server uses built-in SQLite. `core.mjs` handles routing and context, `providers.mjs` launches clients, and `workspace.mjs` handles project copies, checks and file review. Keep credentials, private transcripts and personal defaults out of issues and commits.
+The React client lives in `src/`. The Node server uses built-in SQLite. `core.mjs` handles recipients and context, `intent.mjs` selects the workspace mode, `providers.mjs` launches clients, and `workspace.mjs` handles project copies, checks and file review. Keep credentials, private transcripts and personal defaults out of issues and commits.

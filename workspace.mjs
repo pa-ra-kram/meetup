@@ -137,7 +137,17 @@ export function copyProject(project) {
         }
         if (changes.length > 100 || Buffer.byteLength(JSON.stringify(changes)) > 2000000)
           throw Error('Patch exceeds 100 files or 2 MB. Split the task.');
-        return { root, changes };
+        const missing = [...before.keys()].some((name) => !after.has(name));
+        const truncated = changes.some(
+          (c) =>
+            c.old?.trim() && (!c.body.trim() || (c.old.length > 500 && c.body.length < c.old.length / 2)),
+        );
+        const needsReview = missing
+          ? 'Some files disappeared from the copy. Deletions are excluded. Check the remaining changes.'
+          : truncated
+            ? 'A file was emptied or substantially shortened. Review the changes first.'
+            : undefined;
+        return { root, changes, needsReview };
       },
     };
   } catch (e) {
@@ -341,7 +351,7 @@ async function executeCheck(command, home, port, signal) {
   }
 }
 
-export async function runCheck(project, batch, command, signal) {
+export async function runCheck(project, batch, command, signal, applied = false) {
   const selected = command === 'verify' ? ['npm', 'build'] : [command];
   if (
     typeof command !== 'string' ||
@@ -351,7 +361,11 @@ export async function runCheck(project, batch, command, signal) {
     throw Error('Unsupported check.');
   const work = copyProject(project);
   try {
-    if (batch) writeChanges({ ...batch, root: work.dir }, false);
+    if (batch && applied) {
+      for (const c of batch.changes)
+        if (fileAction({ root: work.dir }, { tool: 'files.read', args: { path: c.name } }) !== c.body)
+          throw Error(c.name + ' changed since apply. Run project checks instead.');
+    } else if (batch) writeChanges({ ...batch, root: work.dir }, false);
     const dependencies = command !== 'python' && (await copyDependencies(project.root, work.dir));
     const runs = [];
     for (const key of selected) {

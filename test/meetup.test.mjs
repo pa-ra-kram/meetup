@@ -1,3 +1,4 @@
+import { workspaceMode } from '../intent.mjs';
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
@@ -23,6 +24,9 @@ async function fake(id, prompt, settings, images, signal, update, runtime = {}) 
     fs.mkdirSync(join(runtime.dir, 'new-dir'));
     fs.writeFileSync(join(runtime.dir, 'new-dir/created.txt'), 'New file');
     runtime.activity('Edited two files');
+    if (prompt.endsWith('TRUNCATED"}')) fs.writeFileSync(join(runtime.dir, 'note.txt'), '');
+    if (prompt.endsWith('MISSING"}')) fs.unlinkSync(join(runtime.dir, 'note.txt'));
+    if (prompt.endsWith('PARTIAL"}')) return { text: 'Partial', warning: 'A command was denied.' };
   }
 
   if (prompt.endsWith('WAIT"}'))
@@ -31,6 +35,7 @@ async function fake(id, prompt, settings, images, signal, update, runtime = {}) 
   if (prompt.endsWith('FAIL"}')) throw Error('Unavailable');
   if (prompt.endsWith('SUGGEST"}'))
     return { text: 'Suggested task: {"id":"T1","status":"Review","detail":"Check the diff"}' };
+  if (prompt.endsWith('keyboard shortcuts?"}')) return { text: 'I can implement the shortcut handler.' };
   if (runtime.persistent) return { text: 'Saved reply', session: 'fixture-123' };
   update('Thinking');
   return { text: 'From ' + id + ' @claude' };
@@ -576,5 +581,204 @@ test('a denied command retries once without wider permissions and preserves part
     );
   } finally {
     bins.gemini = original;
+  }
+});
+
+test('Auto separates questions, inspection and explicit edits without using quoted instructions', () => {
+  const project = { root, write: true, permission: 'trusted' };
+  for (const [access, examples] of Object.entries({
+    discuss: [
+      '@all What do you think about this idea?',
+      '@claude',
+      '@gemini Can we auto switch?',
+      '@claude How would you implement it?',
+      '@gemini `fix it`',
+      '@gemini "Implement this"',
+      '@claude\n> Build this',
+      '@claude Do not implement yet.',
+      '@all Write a plan for the patch',
+      '@claude Update me on progress',
+      '@claude Build a case for this',
+      '@gemini Go ahead',
+    ],
+    plan: [
+      '@claude Check the existing implementation',
+      "@gemini Find out why this isn't working",
+      '@all Review what Claude implemented',
+      '@claude Inspect this and suggest a fix',
+      '@claude The build is failing',
+      '@claude Build failed again',
+    ],
+    build: [
+      '@chatgpt Implement the fix',
+      '@claude Please add a test.',
+      'Go ahead, build.',
+      'Fix it',
+      '@gemini Create `src/controls.tsx`',
+    ],
+  }))
+    for (const text of examples) {
+      const choice = workspaceMode({ text, access: 'auto' }, [], project, ['claude']);
+      assert.equal(choice.access, access, text);
+      assert.equal(choice.autoApply, access === 'build', text);
+    }
+  for (const text of [
+    'Fix this and deploy',
+    'Update this, do not make changes',
+    'Delete the folder',
+    'Implement only if safe',
+    'Fix this?',
+    'Update Notion',
+    'Push to GitHub',
+  ]) {
+    for (const access of ['auto', 'build'])
+      assert.equal(workspaceMode({ text, access }, [], project, ['claude']).autoApply, false, text);
+  }
+});
+
+test('Go ahead stays read only after explanations, quotes, ambiguous options and scope changes', () => {
+  const project = { root, write: true, permission: 'trusted', workspaceKey: 'original' };
+  const previous = {
+    by: 'user',
+    id: '1',
+    text: 'Can we add shortcuts?',
+    targets: ['claude'],
+    workspaceKey: 'original',
+  };
+  const follow = (text, prior = previous) =>
+    workspaceMode(
+      { text: 'Go ahead', access: 'auto' },
+      [prior, { by: 'claude', text, status: 'done', parent: '1' }],
+      project,
+      ['claude'],
+    );
+  for (const reply of [
+    'I can explain how to implement this.',
+    'I can write a plan.',
+    'I can implement this or review it.',
+    '> I can implement this.',
+    'I can add shortcuts. Should we discuss the risks first?',
+  ])
+    assert.equal(follow(reply).autoApply, false, reply);
+  for (const extra of [
+    { note: true },
+    { workspaceKey: 'old' },
+    { targets: ['claude', 'gemini'] },
+    { text: 'What do you think?' },
+    { text: 'Do not implement this.' },
+  ])
+    assert.equal(follow('I can implement it.', { ...previous, ...extra }).autoApply, false);
+  assert.equal(
+    workspaceMode({ text: '@claude Edit the shortcut. @gemini review it.', access: 'auto' }, [], project, [
+      'claude',
+      'gemini',
+    ]).autoApply,
+    false,
+  );
+});
+
+async function workspaceFixture(permission) {
+  const root = fs.mkdtempSync(join(tmp, 'auto-'));
+  const file = join(root, 'note.txt');
+  fs.writeFileSync(file, 'Original');
+  const project = await api('project', { project: { title: 'Demo', root, permission }, confirmFolder: root });
+  room = (await api('new', { project: project.id })).id;
+  const send = (text, more = {}) =>
+    api('send', { text, access: 'auto', workspaceKey: project.workspaceKey, ...more });
+  return { project, file, send };
+}
+
+test('Auto requires current human approval and an unambiguous implementation proposal in this project', async () => {
+  const { file, send } = await workspaceFixture('trusted');
+  await send('@claude Can we add keyboard shortcuts?');
+  assert.equal(calls.at(-1).runtime.mode, 'discuss');
+  for (const extra of [{ blind: true }, { quote: 'other' }]) {
+    assert.equal((await api('context', { text: 'Go ahead', access: 'auto', ...extra })).access, 'discuss');
+  }
+  const preview = await api('context', { text: 'Go ahead', access: 'auto' });
+  assert.equal(preview.access, 'build');
+  assert.match(preview.prompt, /checkpoint and try to apply/);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'Original');
+  await assert.rejects(
+    send('Go ahead', { preview: { access: 'plan', autoApply: false } }),
+    /Conversation or access changed/,
+  );
+  const result = await send('Go ahead');
+  assert.deepEqual(result.targets, ['claude']);
+  assert.equal(result.autoApply, true);
+  assert.equal(calls.at(-1).prompt, preview.prompt);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'Proposed');
+  const messages = (await api('chat')).messages;
+  const m = messages.at(-1);
+  assert.equal(m.patch.state, 'applied');
+  assert(m.activity.some((x) => x.includes('checkpoint')));
+  await assert.rejects(send('Different', { edit: m.parent }), /unexecuted/);
+  const { prompt } = await api('context', { text: '@gemini Review this', access: 'auto' });
+  assert.match(prompt, /"projectChanges":"applied"/);
+  await shutdown();
+  await launch();
+  assert.equal((await api('patch', { id: m.id })).reverse, true);
+  await api('patch', { id: m.id, confirm: true, reverse: true });
+  assert.equal(fs.readFileSync(file, 'utf8'), 'Original');
+  assert.equal((await send('Go ahead')).access, 'discuss');
+});
+
+test('Auto respects permissions, manual overrides, stale settings, independent opinions and silent notes', async () => {
+  const { project, file, send } = await workspaceFixture('read');
+  const text = '@chatgpt Fix this';
+  assert.equal((await send(text)).access, 'plan');
+  assert.equal((await send(text, { access: 'discuss' })).access, 'discuss');
+  await assert.rejects(send(text, { access: 'build' }), /Enable reviewed/);
+  await assert.rejects(api('project', { project: { ...project, permission: 'trusted' } }), /Confirm access/);
+  const p = await api('project', {
+    project: { ...project, permission: 'review' },
+    confirmFolder: project.root,
+  });
+  await assert.rejects(send(text), /access changed/);
+  const key = { workspaceKey: p.workspaceKey };
+  await send(text, key);
+  const m = (await api('chat')).messages.at(-1);
+  assert.equal(m.patch.state, 'pending');
+  assert.equal(fs.readFileSync(file, 'utf8'), 'Original');
+  const next = await api('project', { project: { ...p, permission: 'trusted' }, confirmFolder: p.root });
+  assert.equal((await api('patch', { id: m.id })).reverse, false);
+  assert.equal(
+    (await send(text, { workspaceKey: next.workspaceKey, independent: m.parent })).access,
+    'discuss',
+  );
+  assert.deepEqual((await send(text, { workspaceKey: next.workspaceKey, note: true })).targets, []);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'Original');
+  await assert.rejects(
+    api('project', { project: { ...next, root }, confirmFolder: next.root }),
+    /Confirm access/,
+  );
+});
+
+test('parallel edits checkpoint once and retain the conflicting proposal without overwriting', async () => {
+  const { send, file } = await workspaceFixture('trusted');
+  await send('@all Edit the example');
+  const replies = (await api('chat')).messages.slice(1);
+  assert.equal(replies.filter((m) => m.patch.state === 'applied').length, 1);
+  for (const m of replies.filter((m) => m.patch.state === 'pending')) {
+    assert.match(m.warning, /changed since the checkpoint/);
+    assert.match((await api('patch', { id: m.id })).diff, /Proposed/);
+  }
+  const { id } = replies.find((m) => m.patch.state === 'applied');
+  fs.writeFileSync(file, 'Later edits');
+  await assert.rejects(api('patch', { id, confirm: true, reverse: true }), /changed/);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'Later edits');
+});
+
+test('trusted projects retain suspicious or partial changes for review and discard failed turns', async () => {
+  for (const suffix of ['TRUNCATED', 'PARTIAL', 'MISSING', 'FAIL']) {
+    const { send, file } = await workspaceFixture('trusted');
+    await send('@claude Fix this ' + suffix);
+    const m = (await api('chat')).messages.at(-1);
+    if (suffix === 'FAIL') assert.equal(m.patch, undefined);
+    else {
+      assert.equal(m.patch.state, 'pending');
+      assert.ok(m.warning);
+    }
+    assert.equal(fs.readFileSync(file, 'utf8'), 'Original');
   }
 });

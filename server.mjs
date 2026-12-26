@@ -1,5 +1,6 @@
 import { actions } from './actions.mjs';
-import { copyProject, referenced, showPatch, workspacePaths } from './workspace.mjs';
+import { workspaceMode } from './intent.mjs';
+import { applyPatch, copyProject, referenced, showPatch, workspacePaths } from './workspace.mjs';
 import http from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
@@ -115,6 +116,29 @@ export function start(port = 4317, infer = run) {
         msg.error = 'Interrupted by restart.';
       }
     persist(r);
+  }
+  // A checkpoint was persisted before the write. Resolve an interrupted
+  // apply only if the entire result matches what was saved.
+  for (const r of rooms) {
+    for (const m of r.messages) {
+      if (m.patch?.state !== 'applying') continue;
+      const batch = get('patch/' + m.id);
+      m.patch.state = 'pending';
+      delete m.patch.automatic;
+      try {
+        if (
+          batch &&
+          batch.root === folder(projects.find((p) => p.id === batch.project)?.root) &&
+          batch.changes.every(
+            (c) =>
+              fileAction({ root: batch.root }, { tool: 'files.read', args: { path: c.name } }) === c.body,
+          )
+        )
+          Object.assign(m.patch, { state: 'applied', automatic: true });
+      } catch {}
+      m.warning = 'Interrupted during automatic apply. Check the project and saved diff.';
+      persist(r);
+    }
   }
   const origin = 'http://127.0.0.1:' + port;
   const projectOf = (r) => projects.find((p) => p.id === r.project);
@@ -310,12 +334,32 @@ export function start(port = 4317, infer = run) {
           if (batch.changes.length) {
             save('patch/' + m.id, { ...batch, project: r.project });
             m.patch = { state: 'pending', files: batch.changes.map((c) => c.name) };
-            activity('Ready to review: ' + m.patch.files.join(', '));
-          } else activity('No eligible text changes');
+            if (user.autoApply && !result.warning && !batch.needsReview) {
+              m.patch.state = 'applying';
+              activity('Saved checkpoint for ' + m.patch.files.join(', '));
+              persist(r);
+              try {
+                applyPatch(projectOf(r), batch);
+                m.patch.state = 'applied';
+                m.patch.automatic = true;
+                activity('Applied to project: ' + m.patch.files.join(', '));
+              } catch (error) {
+                m.patch.state = 'pending';
+                m.warning = 'Automatic apply stopped. ' + error.message;
+              }
+            }
+            if (m.patch.state === 'pending') {
+              if (batch.needsReview) m.warning = batch.needsReview;
+              activity('Ready to review: ' + m.patch.files.join(', '));
+            }
+          } else {
+            if (batch.needsReview) m.warning = batch.needsReview;
+            activity('No eligible text changes');
+          }
         }
         Object.assign(m, { text: result.text, usage: result.usage, status: 'done' });
         m.taskSuggestion = taskSuggestion(m.text, projectOf(r));
-        if (result.warning) m.warning = result.warning;
+        if (result.warning) m.warning = [m.warning, result.warning].filter(Boolean).join(' ');
         if (m.text.length < 200000) m.suggestion = m.text.match(/^Suggested memory:\s*(.+)$/im)?.[1];
         const req = requestFrom(m.text);
         if (req && catalog(projectOf(r), connections, user.access, m.by).some((t) => t.name === req.tool)) {
@@ -362,12 +406,26 @@ export function start(port = 4317, infer = run) {
         JSON.stringify(order) === JSON.stringify(b.expected),
         'Recipient changed. Check the conversation before sending.',
       );
-    const access = b.access || 'discuss';
+    const project = projectOf(r);
+    const { access, automatic, autoApply } = workspaceMode(b, previous, project, order);
+    if (b.preview)
+      must(
+        b.preview.access === access &&
+          b.preview.autoApply === autoApply &&
+          b.preview.cursor === previous.at(-1)?.id &&
+          b.workspaceKey === project?.workspaceKey,
+        'Conversation or access changed. Check the mode and send again.',
+      );
     must(['discuss', 'plan', 'build'].includes(access));
     if (access !== 'discuss' && order.length) {
       must(projectOf(r)?.root, 'Select a project folder for native work.');
       must(access !== 'build' || projectOf(r).write, 'Enable reviewed changes first.');
-      must(b.nativeConfirmed === true, 'Confirm native access for this turn.');
+      if (project.workspaceKey) {
+        must(
+          b.workspaceKey === project.workspaceKey,
+          'Project access changed. Check the project and send again.',
+        );
+      } else must(b.nativeConfirmed === true, 'Confirm native access for this turn.');
     }
 
     must(text || files.length, 'Enter a message.');
@@ -378,6 +436,9 @@ export function start(port = 4317, infer = run) {
       id: uid(),
       by: 'user',
       access,
+      automatic,
+      autoApply,
+      workspaceKey: project?.workspaceKey,
       delegation: access !== 'discuss' && !!b.delegation,
       independent: b.independent,
       at: now(),
@@ -387,7 +448,8 @@ export function start(port = 4317, infer = run) {
     };
     if (b.edit) {
       must(
-        last?.id === b.edit && !r.messages.slice(r.messages.indexOf(last)).some((m) => m.by === 'tool'),
+        last?.id === b.edit &&
+          !r.messages.slice(r.messages.indexOf(last)).some((m) => m.by === 'tool' || m.patch),
         'Only the most recent unexecuted turn can be edited.',
       );
       save('version/' + uid(), r.messages.slice(r.messages.indexOf(last)));
@@ -419,7 +481,7 @@ export function start(port = 4317, infer = run) {
         persist(r);
       });
     }
-    return { targets: order };
+    return { targets: order, access, autoApply };
   }
   async function api(action, b) {
     const r = rooms.find((x) => x.id === b.room);
@@ -460,8 +522,22 @@ export function start(port = 4317, infer = run) {
         'Wait for the project replies to finish.',
       );
       must(p.title?.trim(), 'Give your project a name.');
-      p.root = folder(p.root?.trim());
-      p.write = !!p.write;
+      const selectedFolder = p.root?.trim() || '';
+      p.root = folder(selectedFolder);
+      const existing = projects.find((x) => x.id === p.id);
+      must(existing?.workspaceKey === p.workspaceKey, 'Project permissions changed. Reopen the project.');
+      if (p.permission !== undefined) {
+        must(['read', 'review', 'trusted'].includes(p.permission), 'Invalid project permission.');
+        must(p.permission !== 'trusted' || p.root, 'Choose a folder to trust.');
+        if (!existing?.workspaceKey || existing.root !== p.root || existing.permission !== p.permission) {
+          must(b.confirmFolder === selectedFolder, 'Confirm access to the selected folder.');
+          p.workspaceKey = uid();
+        }
+        p.write = p.permission !== 'read';
+      } else {
+        must(!existing?.workspaceKey, 'Choose a project permission.');
+        p.write = !!p.write;
+      }
       p.connections = p.connections || [];
       if (p.id) {
         const project = must(projects.find((x) => x.id === p.id));
@@ -544,7 +620,7 @@ export function start(port = 4317, infer = run) {
         mode: b.mode,
         text: (b.text || '').trim(),
         files: prepareFiles(r, b),
-        access: b.access || 'discuss',
+        ...workspaceMode(b, past, projectOf(r), targets),
         delegation: b.delegation,
         blind: b.blind,
         independent: b.independent,
@@ -564,7 +640,13 @@ export function start(port = 4317, infer = run) {
         current,
         options,
       );
-      return { targets, prompt: ctx.prompt, resumed: !!ctx.resume };
+      return {
+        targets,
+        access: current.access,
+        autoApply: current.autoApply,
+        prompt: ctx.prompt,
+        resumed: !!ctx.resume,
+      };
     }
     if (action === 'tool') {
       const m = must(r.messages.find((x) => x.id === b.id)),

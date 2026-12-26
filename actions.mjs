@@ -215,11 +215,13 @@ export async function actions(
     const batch = b.id ? get('patch/' + message?.id) : null;
     if (b.id)
       check(
-        message?.patch?.state === 'pending' && batch?.root === project.root && batch?.project === project.id,
-        'Select a pending patch for this project.',
+        ['pending', 'applied'].includes(message?.patch?.state) &&
+          batch?.root === project.root &&
+          batch?.project === project.id,
+        'Select a pending or applied patch for this project.',
       );
     return busy(async (signal) => {
-      const result = await runCheck(project, batch, b.command, signal);
+      const result = await runCheck(project, batch, b.command, signal, message?.patch?.state === 'applied');
       const { text, ...checkResult } = result;
       const report = {
         ...checkResult,

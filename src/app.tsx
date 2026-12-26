@@ -53,7 +53,15 @@ import {
   taskOwners,
 } from '../core.mjs';
 import { ModelRow, type Catalog, type Choices } from './Models';
+import { workspaceMode } from '../intent.mjs';
 import './style.css';
+
+const permissions: Record<string, string> = {
+  read: 'Read only',
+  review: 'Review changes',
+  trusted: 'Trusted project',
+};
+const modeNames: Record<string, string> = { discuss: 'Discuss', plan: 'Plan', build: 'Build' };
 type Obj = Record<string, any>;
 type Room = {
   id: string;
@@ -200,7 +208,7 @@ function App() {
   const [paths, setPaths] = useState<string[]>([]),
     [cursor, setCursor] = useState(0),
     [choice, setChoice] = useState(0);
-  const [access, setAccess] = useState('discuss'),
+  const [access, setAccess] = useState('auto'),
     [delegation, setDelegation] = useState(false);
   const [independent, setIndependent] = useState(''),
     [review, setReview] = useState('');
@@ -330,7 +338,7 @@ function App() {
     L(type);
   }
   function reset() {
-    setAccess('discuss');
+    setAccess('auto');
     setDelegation(false);
     setIndependent('');
     setReview('');
@@ -347,11 +355,24 @@ function App() {
   function select(id: string) {
     if (sending) return;
     if (id !== active) {
-      drafts.current[active] = { draft, files, quote, edit, mode, blind, note, once, independent, review };
+      drafts.current[active] = {
+        draft,
+        files,
+        quote,
+        edit,
+        mode,
+        blind,
+        note,
+        once,
+        independent,
+        review,
+        access,
+      };
       const old = drafts.current[id];
       reset();
       if (old) {
         D(old.draft);
+        setAccess(old.access || 'auto');
         F(old.files);
         U(old.quote);
         B(old.edit);
@@ -479,9 +500,19 @@ function App() {
     T(false);
     input.current?.focus();
   };
+  const chosen = project?.root && (project.write || access !== 'build') ? access : 'auto';
+  const preview = workspaceMode(
+    { text: draft, access: chosen, independent, review, blind, quote },
+    before,
+    project,
+    targets,
+  );
+  const native = targets.length > 0 && preview.access !== 'discuss';
   const payload = {
     expected: targets,
-    access,
+    preview: { ...preview, cursor: before.at(-1)?.id },
+    workspaceKey: project?.workspaceKey,
+    access: chosen,
     delegation,
     independent,
     review,
@@ -497,7 +528,7 @@ function App() {
   };
   async function send(extra?: Obj) {
     if (cur.busy || sending || cur.id !== active) return;
-    if (!extra && targets.length && access !== 'discuss') {
+    if (!extra && native && !project?.workspaceKey) {
       open('Native workspace', {});
       return;
     }
@@ -530,7 +561,7 @@ function App() {
       .then(() => toast('Copied'))
       .catch(fail);
   const projectForm = (p?: Obj) =>
-    open('Project', p || { title: '', root: '', rules: '', memory: '', connections: [], write: false });
+    open('Project', p || { title: '', root: '', rules: '', memory: '', connections: [], permission: 'read' });
   const settingsForm = (key: string) => {
     if (key === 'Models') {
       open(key, {
@@ -570,7 +601,12 @@ function App() {
       open('Review action', { ...m, ...preview });
     });
   }
-  const editField = (k: string, value: any) => V((v) => ({ ...v, [k]: value }));
+  const editField = (k: string, value: any) =>
+    V((v) => ({
+      ...v,
+      [k]: value,
+      ...(k === 'root' && modal === 'Project' && v.permission === 'trusted' ? { permission: 'read' } : {}),
+    }));
   const field = (key: string, title: string, rows = 0, placeholder = '', type = 'text') => (
     <label className="field">
       {title}
@@ -743,7 +779,7 @@ function App() {
             onClick={() => (project ? projectForm(project) : open('Chat settings', cur))}
           >
             {project?.write ? <ShieldCheck /> : <Lock />}
-            {project?.write ? 'Review changes' : 'Read only'}
+            {permissions[project?.permission] || (project?.write ? 'Review changes' : 'Read only')}
           </button>
           <IconButton title="Chat settings" click={() => open('Chat settings', cur)}>
             <MoreHorizontal />
@@ -792,8 +828,11 @@ function App() {
                       <b>{author(m.by)}</b>
                       <time>{time(m.at)}</time>
                       {m.by === 'user' && !m.targets?.length && <span className="flag">Note</span>}
-                      {m.access && m.access !== 'discuss' && (
-                        <span className="flag">{m.access === 'build' ? 'Build' : 'Plan'}</span>
+                      {m.access && (m.access !== 'discuss' || (m.automatic && m.targets?.length > 0)) && (
+                        <span className="flag">
+                          {m.automatic ? 'Auto / ' : ''}
+                          {modeNames[m.access]}
+                        </span>
                       )}
                       {m.blind && <span className="flag">No history</span>}
                       {m.model && (
@@ -831,11 +870,12 @@ function App() {
                         {m.by === 'user' &&
                           !cur.busy &&
                           m === visible.findLast((x) => x.by === 'user') &&
-                          !visible.slice(i).some((x) => x.by === 'tool') && (
+                          !visible.slice(i).some((x) => x.by === 'tool' || x.patch) && (
                             <IconButton
                               title="Edit and replace last turn"
                               click={() => {
                                 reset();
+                                if (!m.automatic && m.access) setAccess(m.access);
                                 N(!!m.note);
                                 D(m.text);
                                 B(m.id);
@@ -952,6 +992,9 @@ function App() {
                     )}
                     {m.patch && (
                       <div className="pills">
+                        {m.patch.automatic && m.patch.state === 'applied' && (
+                          <span className="flag">Applied automatically</span>
+                        )}
                         <button
                           disabled={cur.busy || m.patch.state === 'undone'}
                           onClick={() => inspectChanges(m.id)}
@@ -972,10 +1015,16 @@ function App() {
                         >
                           Attach diff for review
                         </button>
-                        {m.patch.state === 'pending' && (
+                        {['pending', 'applied'].includes(m.patch.state) && (
                           <button
                             disabled={!!cur.busy}
-                            onClick={() => open('Run checks', { id: m.id, command: 'verify' })}
+                            onClick={() =>
+                              open('Run checks', {
+                                id: m.id,
+                                applied: m.patch.state === 'applied',
+                                command: 'verify',
+                              })
+                            }
                           >
                             {m.patch.check
                               ? m.patch.check.ok
@@ -1020,6 +1069,7 @@ function App() {
                           const original = visible.find((x) => x.id === m.parent);
                           if (original) {
                             reset();
+                            if (!original.automatic && original.access) setAccess(original.access);
                             N(false);
                             D(
                               '@' +
@@ -1197,16 +1247,24 @@ function App() {
               {project?.root && (
                 <select
                   aria-label="Workspace mode"
-                  value={access}
+                  value={chosen}
                   onChange={(e) => {
                     setAccess(e.target.value);
                     setDelegation(false);
                   }}
                 >
+                  <option value="auto">
+                    Auto{targets.length && draft.trim() ? ' / ' + modeNames[preview.access] : ''}
+                  </option>
                   <option value="discuss">Discuss</option>
                   <option value="plan">Plan</option>
                   {project.write && <option value="build">Build</option>}
                 </select>
+              )}
+              {native && project?.workspaceKey && (
+                <IconButton title="Workspace access and subagents" click={() => open('Native workspace')}>
+                  <ShieldCheck />
+                </IconButton>
               )}
               {targets.length > 1 && (
                 <select aria-label="Reply mode" value={mode} onChange={(e) => O(e.target.value)}>
@@ -1257,6 +1315,11 @@ function App() {
                 : targets.length
                   ? (activeTarget ? 'Continuing with ' : 'Reply from ') +
                     targets.map(author).join(', ') +
+                    (preview.access === 'build'
+                      ? preview.autoApply
+                        ? ' / Applies locally with undo'
+                        : ' / Review before applying'
+                      : '') +
                     (targets.length === 1
                       ? ' / ' +
                         ((once?.models?.[targets[0]] ?? settings.models[targets[0]]) ||
@@ -1601,7 +1664,8 @@ function App() {
               {modal === 'Native workspace' && (
                 <>
                   <h3>
-                    {access === 'plan' ? 'Inspect' : 'Propose edits to'} {project?.title}
+                    {preview.access === 'plan' ? 'Inspect' : preview.autoApply ? 'Edit' : 'Propose edits to'}{' '}
+                    {project?.title}
                   </h3>
                   <p>
                     {targets.map(author).join(', ')} will receive a temporary copy of eligible project text
@@ -1610,7 +1674,10 @@ function App() {
                   </p>
                   <p>
                     Native tools run under each client's restrictions. A copy is not a virtual machine. Codex
-                    can run sandboxed commands. Original file edits require a separate review.
+                    can run sandboxed commands.{' '}
+                    {preview.autoApply
+                      ? 'Meetup will checkpoint and apply eligible changes locally.'
+                      : 'Original file edits require a separate review.'}
                   </p>
                   {targets.includes('gemini') && (
                     <p>
@@ -1622,7 +1689,7 @@ function App() {
                     <summary>Access for this turn</summary>
                     {targets.map((id) => (
                       <p key={id}>
-                        <strong>{author(id)}</strong> {capabilities(id, access, delegation)}
+                        <strong>{author(id)}</strong> {capabilities(id, preview.access, delegation)}
                       </p>
                     ))}
                   </details>
@@ -1665,9 +1732,14 @@ function App() {
                 <>
                   <p>
                     Run trusted code in a disposable copy of {project?.title}
-                    {form.id ? ' with this proposal applied' : ''}. Node checks copy installed packages
-                    without downloading any. Node tests can use one assigned localhost port. Other network
-                    access is blocked. Output is added to this chat and can reach participants.
+                    {form.id
+                      ? form.applied
+                        ? ' with the applied edits verified against the checkpoint'
+                        : ' with this proposal applied'
+                      : ''}
+                    . Node checks copy installed packages without downloading any. Node tests can use one
+                    assigned localhost port. Other network access is blocked. Output is added to this chat and
+                    can reach participants.
                   </p>
                   <select
                     aria-label="Test command"
@@ -1686,17 +1758,43 @@ function App() {
                 <>
                   {field('title', 'Project name', 0, 'Project name')}
                   {field('root', 'Local folder', 0, '/Users/.../project')}
-                  <label className="toggle">
-                    <input
-                      type="checkbox"
-                      checked={!!form.write}
-                      onChange={(e) => editField('write', e.target.checked)}
-                    />{' '}
-                    Allow file changes and MCP requests with review
+                  <label className="field">
+                    Project permission
+                    <select
+                      value={form.permission || ''}
+                      onChange={(e) => editField('permission', e.target.value)}
+                    >
+                      {!form.permission && (
+                        <option value="">
+                          Ask each turn ({form.write ? 'review changes' : 'read only'})
+                        </option>
+                      )}
+                      {Object.entries(permissions).map(([value, label]) => (
+                        <option key={value} value={value}>
+                          {label}
+                        </option>
+                      ))}
+                    </select>
                   </label>
                   <p>
-                    Review each action before it runs. Read-only projects can list and read files with
-                    approval. Tool results become part of the shared chat.
+                    {form.permission === 'trusted'
+                      ? 'Build can apply local edits automatically. Meetup saves a checkpoint for undo and keeps conflicting changes for review.'
+                      : form.permission === 'review'
+                        ? 'Build prepares a diff. You choose which proposals to apply.'
+                        : form.permission === 'read'
+                          ? 'Participants can inspect files. Build and MCP requests are disabled.'
+                          : 'Choose a permission to stop confirming workspace access each turn.'}
+                  </p>
+                  {form.permission && form.root && (
+                    <p>
+                      Saving allows addressed participants to inspect a temporary copy of eligible project
+                      text files in Plan and Build across all chats in this project. This can share sensitive
+                      data with providers. Only select a folder you trust.
+                    </p>
+                  )}
+                  <p>
+                    Auto selects the mode for each message. MCP calls, checks and subagents still need your
+                    approval. Tool results join the shared chat.
                   </p>
                   {field('github', 'GitHub repository', 0, 'https://github.com/...')}
                   {field('notion', 'Notion page', 0, 'https://app.notion.com/...')}
@@ -2106,7 +2204,10 @@ function App() {
                         input.current?.focus();
                         return;
                       } else if (modal === 'Project') {
-                        const p = await api('project', { project: form });
+                        const p = await api('project', {
+                          project: form,
+                          confirmFolder: form.root?.trim() || '',
+                        });
                         if (!form.id) {
                           const n = await api('new', { project: p.id });
                           select(n.id);
@@ -2147,7 +2248,7 @@ function App() {
                   {working
                     ? 'Saving...'
                     : modal === 'Native workspace'
-                      ? 'Start ' + access
+                      ? 'Start ' + preview.access
                       : modal === 'Review changes'
                         ? form.reverse
                           ? 'Undo changes'
