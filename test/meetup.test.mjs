@@ -1,4 +1,4 @@
-import { workspaceMode } from '../intent.mjs';
+import { composerMode, workspaceMode } from '../intent.mjs';
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
@@ -18,7 +18,21 @@ let server, room;
 const calls = [];
 const fixture = '```meetup\n{"tool":"files.write","args":{"path":"note.txt","content":"New version"}}\n```';
 async function fake(id, prompt, settings, images, signal, update, runtime = {}) {
-  calls.push({ id, prompt, settings, runtime });
+  calls.push({
+    id,
+    prompt,
+    settings,
+    runtime,
+    snapshot:
+      runtime.dir && fs.existsSync(join(runtime.dir, 'note.txt'))
+        ? fs.readFileSync(join(runtime.dir, 'note.txt'), 'utf8')
+        : undefined,
+  });
+  if (runtime.routing) return { text: prompt.includes('UNCLEAR') ? 'unexpected response' : 'BUILD' };
+  if (runtime.mode === 'build' && prompt.endsWith('REVISE"}')) {
+    fs.writeFileSync(join(runtime.dir, 'note.txt'), 'Revised');
+    return { text: 'Revised' };
+  }
   if (runtime.mode === 'build') {
     fs.writeFileSync(join(runtime.dir, 'note.txt'), 'Proposed');
     fs.mkdirSync(join(runtime.dir, 'new-dir'));
@@ -781,4 +795,246 @@ test('trusted projects retain suspicious or partial changes for review and disca
     }
     assert.equal(fs.readFileSync(file, 'utf8'), 'Original');
   }
+});
+
+test('composer restores the selected mode after a draft and respects workspace permissions', () => {
+  const project = { root, write: true };
+  for (const mode of ['auto', 'plan', 'discuss', 'build']) {
+    assert.equal(composerMode('discuss', mode, project), 'discuss');
+    assert.equal(composerMode('', mode, project), mode);
+  }
+  assert.equal(composerMode('', null, project), 'auto');
+  assert.equal(composerMode('', 'build', { root, write: false }), 'auto');
+  assert.equal(composerMode('', 'build', undefined), 'auto');
+});
+
+test('Auto considers context, the addressed speaker and full-message restrictions', () => {
+  const project = { root, write: true, permission: 'trusted', workspaceKey: 'test' };
+  const choose = (text, history = [], target = 'chatgpt') =>
+    workspaceMode({ text, access: 'auto' }, history, project, [target]);
+  assert.equal(
+    choose('The prototype is ready. Inspect the current implementation and report any blockers.').access,
+    'plan',
+  );
+  assert.equal(choose('Something looks off, could you check the router?').access, 'plan');
+  assert.equal(choose('Done. Fix this and add a test.').access, 'build');
+  assert.equal(choose('Done. Fix this. Do not implement yet.').access, 'discuss');
+  assert.equal(choose('Review this. "Fix everything."').access, 'plan');
+  assert.equal(choose('Go ahead, build and deploy.').autoApply, false);
+  const human = { by: 'user', id: 'u', workspaceKey: 'test', targets: ['chatgpt'] };
+  const reply = { by: 'chatgpt', parent: 'u', status: 'done' };
+  const direct = [
+    { ...human, text: 'Can we add a shortcut?' },
+    { ...reply, text: 'I can implement the shortcut.\nSuggested task: T1' },
+  ];
+  assert.equal(choose('Go ahead', direct, 'claude').access, 'discuss');
+  assert.equal(choose('Sounds good, go ahead', direct).access, 'build');
+  assert.equal(
+    choose('What about the other two files?', [
+      { ...human, access: 'plan', text: 'Inspect the router' },
+      { ...reply, text: 'Reviewed.' },
+    ]).access,
+    'plan',
+  );
+  const group = [
+    { ...human, id: 'q', targets: [], text: 'Should we build together or sequentially?' },
+    { ...human, text: '@all', targets: ['chatgpt', 'gemini', 'claude'] },
+    { ...reply, text: '**My recommendation is to start with @chatgpt in Build mode for step 1.**' },
+    { ...reply, by: 'gemini', text: 'Sequentially.' },
+    { ...reply, by: 'claude', text: 'Sequentially.' },
+  ];
+  assert.deepEqual(choose('@chatgpt you start.', group), {
+    access: 'build',
+    automatic: true,
+    autoApply: false,
+  });
+  assert.equal(choose('@gemini you start.', group, 'gemini').access, 'discuss');
+});
+
+test('profiles separate existing records, prompts, rooms and permissions across restarts', async () => {
+  const original = await api('state');
+  const { id } = await api('create-profile', { name: 'Another local user' });
+  const other = (action, body = {}) => api(action, body, { 'X-Meetup-Profile': id });
+  const fresh = await other('state');
+  assert.deepEqual(fresh.settings, { ...defaults, name: 'Another local user' });
+  assert.deepEqual(fresh.projects, []);
+  assert.deepEqual(fresh.connections, []);
+  assert.equal(fresh.rooms.length, 1);
+  const second = fresh.rooms[0].id;
+  await assert.rejects(other('chat', { room }), /Chat not found/);
+  await assert.rejects(api('chat', { room: second }), /Chat not found/);
+  await assert.rejects(api('state', {}, { 'X-Meetup-Profile': 'missing' }), /Unknown profile/);
+  await assert.rejects(api('create-profile', { name: 'another LOCAL user' }), /different profile/);
+  const project = await other('project', { project: { title: 'Separate board' } });
+  await assert.rejects(api('new', { project: project.id }), /Project not found/);
+  await other('settings', {
+    settings: { name: 'Renamed user', memory: 'unique-profile-memory', rules: 'unique-profile-rule' },
+  });
+  await other('send', { room: second, text: 'unique-profile-note', note: true });
+  assert.deepEqual(await api('search', { q: 'unique-profile-note' }), []);
+  await shutdown();
+  await launch();
+  const restored = await other('state');
+  assert.equal(restored.projects[0].id, project.id);
+  assert.equal(restored.settings.name, 'Renamed user');
+  assert.deepEqual(await other('search', { q: 'unique-profile-note' }), [second]);
+  const { prompt } = await other('context', { room: second, text: '@claude hello' });
+  assert.match(prompt, /unique-profile-memory/);
+  assert.match(prompt, /unique-profile-rule/);
+  assert.doesNotMatch((await api('context', { text: '@claude hello' })).prompt, /unique-profile-/);
+  assert.deepEqual((await api('state')).settings, original.settings);
+  assert.deepEqual(await api('profiles'), [
+    { id: 'default', name: original.settings.name || 'You' },
+    { id, name: 'Renamed user' },
+  ]);
+});
+
+test('a manual Build remains authoritative on a trusted project after contextual instructions', async () => {
+  const { file, send } = await workspaceFixture('trusted');
+  const start = calls.length;
+  const result = await send('Done. Fix this along with the rest of the implementation.', {
+    access: 'build',
+    expected: [],
+  });
+  assert.deepEqual(result.targets, []);
+  await send('@claude Done. Fix this along with the rest of the implementation.', { access: 'build' });
+  assert.equal(calls.length, start + 1);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'Proposed');
+  const latest = await send('@gemini your turn');
+  assert.equal(latest.access, 'plan');
+  assert.match(calls.at(-1).prompt, /Latest change by claude/);
+  assert.equal(calls.at(-1).snapshot, 'Proposed');
+});
+
+test('ambiguous Auto uses the addressed participant, with no tools or automatic write authority', async () => {
+  const { file, send } = await workspaceFixture('trusted');
+  await send('@claude Please check the note');
+  const start = calls.length;
+  const text = 'Could you tackle the remaining work for me?';
+  const preview = await api('context', { access: 'auto', text });
+  assert.match(preview.routing, /Please check the note/);
+  assert.equal(calls.length, start);
+  await send(text);
+  const turn = calls.slice(start);
+  assert.deepEqual(
+    turn.map((c) => c.id),
+    ['claude', 'claude'],
+  );
+  assert.equal(turn[0].runtime.routing, true);
+  assert.equal(turn[0].runtime.dir, undefined);
+  assert.equal(turn[1].runtime.mode, 'build');
+  assert.equal(fs.readFileSync(file, 'utf8'), 'Original');
+  assert.equal((await api('chat')).messages.at(-1).patch.state, 'pending');
+  await send('UNCLEAR', { blind: true });
+  assert.equal(calls.at(-1).runtime.mode, 'plan');
+  assert.doesNotMatch(calls.at(-2).prompt, /Please check the note/);
+});
+
+test('conditional requirements can produce drafts and new draft files are addressable', async () => {
+  const { send, file } = await workspaceFixture('trusted');
+  await send('@claude Add a fallback if the configuration is empty');
+  assert.equal(calls.at(-1).runtime.mode, 'build');
+  assert.equal(fs.readFileSync(file, 'utf8'), 'Original');
+  const path = 'new-dir/created.txt';
+  assert.ok((await api('inventory')).files.includes(path));
+  assert.ok((await api('paths')).includes(path));
+  assert.ok(!(await api('paths', { blind: true })).includes(path));
+  const text = '@gemini Review #' + path;
+  await assert.rejects(api('context', { text, blind: true, access: 'auto' }), /No accessible match/);
+  await send(text);
+  const { messages } = await api('chat');
+  assert.equal(messages.at(-2).files[0].text, 'New file');
+});
+
+test('shared draft survives handoff and restart, can be revised, applied once and undone', async () => {
+  const { send, file } = await workspaceFixture('review');
+  await send('@claude Add the handler');
+  const draft = (await api('chat')).draftId;
+  assert.ok(draft);
+  await shutdown();
+  await launch();
+  await send('@gemini your turn');
+  assert.equal(calls.at(-1).snapshot, 'Proposed');
+  assert.match(calls.at(-1).prompt, /current pending draft/);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'Original');
+  await send('@chatgpt Fix the example REVISE');
+  const { messages, draftId } = await api('chat');
+  assert.notEqual(draft, draftId);
+  assert.equal(messages.at(-1).patch.previous, draft);
+  assert.equal(messages.find((m) => m.id === draft).patch.state, 'superseded');
+  await assert.rejects(api('patch', { id: draft, confirm: true, reverse: false }), /no longer active/);
+  const change = (reverse) => api('patch', { id: draftId, confirm: true, reverse });
+  await change(false);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'Revised');
+  assert.equal(fs.readFileSync(join(file, '../new-dir/created.txt'), 'utf8'), 'New file');
+  assert.equal((await api('chat')).draftId, undefined);
+  await change(true);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'Original');
+});
+
+test('team workflow has one writer and two independent reviewers of the actual draft', async () => {
+  const { file, send } = await workspaceFixture('review');
+  const pos = calls.length;
+  await send('@claude @gemini @chatgpt Implement this fix', { mode: 'team' });
+  const [builder, a, b] = calls.slice(pos);
+  assert.equal(builder.runtime.mode, 'build');
+  assert.match(builder.prompt, /only implementer/);
+  for (const reviewer of [a, b]) {
+    assert.equal(reviewer.runtime.mode, 'plan');
+    assert.equal(reviewer.snapshot, 'Proposed');
+    assert.match(reviewer.prompt, /independent reviewer/);
+    assert.match(reviewer.prompt, /From claude/);
+    assert.doesNotMatch(reviewer.prompt, /From gemini|From chatgpt/);
+  }
+  assert.equal(fs.readFileSync(file, 'utf8'), 'Original');
+  const { draftId } = await api('chat');
+  fs.writeFileSync(file, 'Outside edit');
+  const before = calls.length;
+  await send('@gemini review the changes');
+  assert.equal(calls.length, before);
+  assert.match((await api('chat')).messages.at(-1).error, /changed since/);
+  await api('draft', { id: '' });
+  await send('@gemini review the changes');
+  assert.equal(calls.at(-1).snapshot, 'Outside edit');
+  await api('archivePatch', { id: draftId });
+  assert.match((await api('patch', { id: draftId })).diff, /Proposed/);
+  await assert.rejects(api('draft', { id: draftId }), /pending/);
+});
+
+test(
+  'automatic verification runs before team review and is tied to the saved checkpoint',
+  { skip: process.platform !== 'darwin' || !!process.env.MEETUP_TEST_PORT },
+  async () => {
+    const { send, project, file } = await workspaceFixture('trusted');
+    fs.writeFileSync(
+      join(project.root, 'package.json'),
+      JSON.stringify({ scripts: { test: 'node --test', build: 'node --check sample.js' } }),
+    );
+    fs.writeFileSync(join(project.root, 'sample.js'), 'console.log(1)');
+    await api('project', { project: { ...project, autoCheck: true } });
+    await send('@claude @chatgpt Implement the example and review it', { mode: 'team' });
+    let chat;
+    for (let i = 0; i < 200; i++) {
+      chat = await api('chat');
+      if (!chat.busy) break;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.equal(chat.busy, false);
+    const [, builder, reviewer, report] = chat.messages;
+    assert.equal(builder.patch.state, 'applied');
+    assert.equal(report.check.ok, true);
+    assert.equal(report.check.proposal, builder.id);
+    assert.equal(reviewer.role, 'reviewer');
+    assert.match(calls.at(-1).prompt, /Passed: npm test/);
+    fs.writeFileSync(file, 'later change');
+    await assert.rejects(api('check', { id: builder.id, command: 'verify' }), /changed since apply/);
+  },
+);
+
+test('local updater requires the installed project, explicit confirmation and the original profile', async () => {
+  await assert.rejects(api('deployLocal', { confirm: true }), /original profile/);
+  await assert.rejects(
+    api('deployPreview', {}, { 'X-Meetup-Profile': 'default' }),
+    /installed Trusted project/,
+  );
 });

@@ -1,5 +1,7 @@
+import { previewRelease, prepareUpdate, activateRelease } from './releases.mjs';
 import { actions } from './actions.mjs';
-import { workspaceMode } from './intent.mjs';
+import { activeDraft, handoff, interpret, verifyEdit } from './team.mjs';
+import { workspaceMode, needsInterpretation, routingPrompt } from './intent.mjs';
 import { applyPatch, copyProject, referenced, showPatch, workspacePaths } from './workspace.mjs';
 import http from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
@@ -79,23 +81,23 @@ function filesFrom(input) {
     return { name, text };
   });
 }
-export function start(port = 4317, infer = run) {
-  process.umask(0o077);
-  fs.mkdirSync(join(data, 'work'), { recursive: true });
-  const db = new DatabaseSync(join(data, 'meetup.sqlite'));
-  db.exec(
-    'PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS records (id TEXT PRIMARY KEY, value TEXT NOT NULL);',
-  );
+// Keep legacy keys for the original profile. Each profile owns its own
+// in-memory jobs, sessions, notifications and persistence closures.
+function openProfile(db, origin, infer, prefix, name) {
   const write = db.prepare('INSERT OR REPLACE INTO records VALUES (?,?)');
-  const save = (id, obj) => write.run(id, JSON.stringify(obj));
+  const save = (id, obj) => write.run(prefix + id, JSON.stringify(obj));
   const get = (id, def) =>
-    JSON.parse(db.prepare('SELECT value FROM records WHERE id=?').get(id)?.value || 'null') ?? def;
+    JSON.parse(db.prepare('SELECT value FROM records WHERE id=?').get(prefix + id)?.value || 'null') ?? def;
   const settings = get('settings', structuredClone(defaults));
+  if (name) {
+    settings.name = name;
+    save('settings', settings);
+  }
   const projects = get('projects', []);
   const connections = get('connections', []);
   const rooms = db
-    .prepare("SELECT value FROM records WHERE id LIKE 'room/%'")
-    .all()
+    .prepare('SELECT value FROM records WHERE id GLOB ?')
+    .all(prefix + 'room/*')
     .map((r) => JSON.parse(r.value));
   if (!rooms.length) rooms.push(room());
   const jobs = new Map(),
@@ -140,12 +142,21 @@ export function start(port = 4317, infer = run) {
       persist(r);
     }
   }
-  const origin = 'http://127.0.0.1:' + port;
   const projectOf = (r) => projects.find((p) => p.id === r.project);
   const closed = new Set();
   function context(id, r, past, current, options = {}, paths) {
     const project = projectOf(r);
     const mode = current.access || 'discuss';
+    const base = activeDraft(r, project, current, get);
+    if (base && current.files.some((f) => f.ref)) {
+      const changed = new Map(base.batch.changes.map((c) => [c.name, c.body]));
+      current = {
+        ...current,
+        files: current.files.map((f) =>
+          f.ref && changed.has(f.name) ? { ...f, text: changed.get(f.name) } : f,
+        ),
+      };
+    }
     const tools = catalog(project, connections, mode, id);
     const mayResume =
       r.persistent &&
@@ -178,14 +189,21 @@ export function start(port = 4317, infer = run) {
     const prompt = promptFor(
       id,
       history,
-      current,
+      { ...current, handoff: handoff(r, project, past, current, get) },
       settings,
       project,
       r,
       tools,
       mode,
       current.delegation,
-      mode === 'discuss' ? [] : (paths ?? workspacePaths(project)),
+      mode === 'discuss'
+        ? []
+        : (paths ?? [
+            ...new Set([
+              ...workspacePaths(project),
+              ...(activeDraft(r, project, current, get)?.message.patch.files || []),
+            ]),
+          ]),
     );
     return { prompt, history, key, resume, persistent: mayResume ? r.id + '-' + id : undefined };
   }
@@ -195,7 +213,11 @@ export function start(port = 4317, infer = run) {
       ? r.messages
           .find((m) => m.id === b.independent)
           ?.files?.filter((f) => f.ref && b.files?.some((x) => x.ref && x.name === f.name)) || []
-      : referenced(projectOf(r), b.text || '');
+      : referenced(
+          projectOf(r),
+          b.text || '',
+          /#/.test(b.text) ? activeDraft(r, projectOf(r), { blind: b.blind }, get)?.batch : undefined,
+        );
     if (b.review) {
       const m = r.messages.find((x) => x.id === b.review);
       const batch = get('patch/' + m?.id);
@@ -258,16 +280,45 @@ export function start(port = 4317, infer = run) {
     activeControllers.set(r.id, signalGroup);
     r.messages.push(...replies);
     persist(r);
-    async function speak(m, prior) {
+    const project = projectOf(r);
+    if (user.interpret) {
+      const first = replies[0];
+      first.status = 'running';
+      first.activity = ['Choosing a workspace mode from the conversation'];
+      persist(r);
+      const resolved = await interpret(infer, user, past, project, choices, signalGroup.get(first.id).signal);
+      user.access = resolved || (user.access === 'build' ? 'build' : 'plan');
+      user.autoApply = false;
+      first.activity.push((resolved ? 'Auto selected ' : 'Routing unavailable. Using ') + user.access);
+      if (!resolved)
+        first.warning =
+          'Auto could not classify the request. Using ' + user.access + ' without automatic writes.';
+    }
+    const team = mode === 'team' && user.access === 'build' && replies.length > 1;
+    async function speak(m, prior, role) {
+      const current = { ...user, role };
+      if (role === 'reviewer')
+        Object.assign(current, {
+          access: 'plan',
+          autoApply: false,
+          delegation: false,
+          reviewDraft: replies[0].patch?.state === 'pending' ? replies[0].id : undefined,
+        });
       let workspace;
       const ctl = signalGroup.get(m.id);
       try {
         if (ctl.signal.aborted) throw Error('Stopped');
         m.status = 'running';
         persist(r);
-        m.access = user.access;
-        if (user.access !== 'discuss') workspace = copyProject(projectOf(r));
-        const ctx = context(m.by, r, prior, user, choices, workspace?.paths);
+        m.access = current.access;
+        m.role = role;
+        const draft = activeDraft(r, project, current, get);
+        if (draft) {
+          current.autoApply = false;
+          m.baseDraft = draft.message.id;
+        }
+        if (current.access !== 'discuss') workspace = copyProject(project, draft?.batch);
+        const ctx = context(m.by, r, prior, current, choices, workspace?.paths);
         // A cancelled or failed turn can leave a partial transcript in the CLI.
         if (ctx.resume) {
           const key = 'sessions/' + r.id;
@@ -283,16 +334,19 @@ export function start(port = 4317, infer = run) {
             notify();
           }
         };
-        if (user.access !== 'discuss') {
-          activity('Temporary ' + user.access + ' workspace ready with ' + workspace.paths.length + ' files');
+        if (current.access !== 'discuss') {
+          if (draft) activity('Working from the shared draft by ' + draft.message.by);
+          activity(
+            'Temporary ' + current.access + ' workspace ready with ' + workspace.paths.length + ' files',
+          );
         }
         if (ctx.resume) activity('Resumed prior client session');
         const runtime = {
           dir: workspace?.dir,
           hasChanges: workspace ? () => workspace.changed() : undefined,
           activity,
-          mode: user.access,
-          delegation: user.delegation && m.by !== 'gemini',
+          mode: current.access,
+          delegation: current.delegation && m.by !== 'gemini',
           resume: ctx.resume,
           persistent: ctx.persistent,
         };
@@ -329,12 +383,12 @@ export function start(port = 4317, infer = run) {
             [m.by]: { key: ctx.key, cursor: m.id, session: result.session || ctx.resume },
           });
         }
-        if (user.access === 'build') {
+        if (current.access === 'build') {
           const batch = workspace.changes();
           if (batch.changes.length) {
             save('patch/' + m.id, { ...batch, project: r.project });
             m.patch = { state: 'pending', files: batch.changes.map((c) => c.name) };
-            if (user.autoApply && !result.warning && !batch.needsReview) {
+            if (current.autoApply && !result.warning && !batch.needsReview) {
               m.patch.state = 'applying';
               activity('Saved checkpoint for ' + m.patch.files.join(', '));
               persist(r);
@@ -351,6 +405,38 @@ export function start(port = 4317, infer = run) {
             if (m.patch.state === 'pending') {
               if (batch.needsReview) m.warning = batch.needsReview;
               activity('Ready to review: ' + m.patch.files.join(', '));
+              // Never merge parallel proposals or apply earlier unapproved work.
+              if (
+                !m.warning &&
+                !result.warning &&
+                (!current.blind || (team && !r.draftId)) &&
+                !current.independent &&
+                (!r.draftId || draft) &&
+                (team || replies.length === 1 || mode === 'sequential')
+              ) {
+                if (draft) {
+                  draft.message.patch.state = 'superseded';
+                  m.patch.previous = draft.message.id;
+                }
+                r.draftId = m.id;
+              }
+            }
+            if (
+              project.autoCheck &&
+              !result.warning &&
+              !m.warning &&
+              !batch.needsReview &&
+              (team || replies.length === 1 || mode === 'sequential')
+            ) {
+              activity('Checking tests and build in an isolated copy');
+              persist(r);
+              try {
+                const report = await verifyEdit(project, batch, m, ctl.signal);
+                r.messages.push(report);
+                activity(report.check.ok ? 'Tests and build passed' : 'Checks failed. See the report.');
+              } catch (e) {
+                m.warning = 'Could not complete checks. ' + e.message;
+              }
             }
           } else {
             if (batch.needsReview) m.warning = batch.needsReview;
@@ -362,7 +448,10 @@ export function start(port = 4317, infer = run) {
         if (result.warning) m.warning = [m.warning, result.warning].filter(Boolean).join(' ');
         if (m.text.length < 200000) m.suggestion = m.text.match(/^Suggested memory:\s*(.+)$/im)?.[1];
         const req = requestFrom(m.text);
-        if (req && catalog(projectOf(r), connections, user.access, m.by).some((t) => t.name === req.tool)) {
+        if (
+          req &&
+          catalog(projectOf(r), connections, current.access, m.by).some((t) => t.name === req.tool)
+        ) {
           m.request = req;
           m.scope = JSON.stringify([r.project, projectOf(r).root, projectOf(r).connections]);
         }
@@ -375,11 +464,27 @@ export function start(port = 4317, infer = run) {
         persist(r);
       }
     }
-    if (mode === 'sequential') {
+    if (team) {
+      const [builder, ...reviewers] = replies;
+      await speak(builder, past, 'builder');
+      const report = r.messages.find((x) => x.check?.proposal === builder.id);
+      if (builder.status !== 'done' || (builder.patch?.state === 'pending' && builder.id !== r.draftId)) {
+        for (const m of reviewers)
+          Object.assign(m, {
+            status: 'stopped',
+            error: 'No clean implementation to review. Check the builder activity and saved diff.',
+          });
+      } else {
+        const prior = [...past, user, builder, ...(report ? [report] : [])];
+        await Promise.all(reviewers.map((m) => speak(m, prior, 'reviewer')));
+      }
+    } else if (mode === 'sequential') {
       const buffer = [...past];
       for (const m of replies) {
         await speak(m, buffer.length > past.length ? [...past, user, ...buffer.slice(past.length)] : past);
         buffer.push(m);
+        const check = r.messages.find((x) => x.check?.proposal === m.id);
+        if (check) buffer.push(check);
       }
     } else await Promise.all(replies.map((m) => speak(m, past)));
     activeControllers.delete(r.id);
@@ -407,17 +512,21 @@ export function start(port = 4317, infer = run) {
         'Recipient changed. Check the conversation before sending.',
       );
     const project = projectOf(r);
-    const { access, automatic, autoApply } = workspaceMode(b, previous, project, order);
+    const choice = workspaceMode(b, previous, project, order);
+    const { access, automatic } = choice;
+    const autoApply = choice.autoApply && (!r.draftId || !!b.blind);
+    const interpret = needsInterpretation(b, choice, project, order);
     if (b.preview)
       must(
         b.preview.access === access &&
           b.preview.autoApply === autoApply &&
+          (b.preview.draftId || '') === (r.draftId || '') &&
           b.preview.cursor === previous.at(-1)?.id &&
           b.workspaceKey === project?.workspaceKey,
         'Conversation or access changed. Check the mode and send again.',
       );
     must(['discuss', 'plan', 'build'].includes(access));
-    if (access !== 'discuss' && order.length) {
+    if ((interpret || access !== 'discuss') && order.length) {
       must(projectOf(r)?.root, 'Select a project folder for native work.');
       must(access !== 'build' || projectOf(r).write, 'Enable reviewed changes first.');
       if (project.workspaceKey) {
@@ -437,9 +546,10 @@ export function start(port = 4317, infer = run) {
       by: 'user',
       access,
       automatic,
+      interpret,
       autoApply,
       workspaceKey: project?.workspaceKey,
-      delegation: access !== 'discuss' && !!b.delegation,
+      delegation: (access !== 'discuss' || interpret) && !!b.delegation,
       independent: b.independent,
       at: now(),
       text,
@@ -489,6 +599,7 @@ export function start(port = 4317, infer = run) {
     if (action === 'status') return status();
     if (action === 'models') return modelList(b.refresh);
     if (action === 'new') {
+      must(!b.project || projects.some((p) => p.id === b.project), 'Project not found.');
       const n = room(b.project || '');
       rooms.push(n);
       persist(n);
@@ -538,8 +649,18 @@ export function start(port = 4317, infer = run) {
         must(!existing?.workspaceKey, 'Choose a project permission.');
         p.write = !!p.write;
       }
+      p.autoCheck =
+        p.autoCheck === true &&
+        p.permission === 'trusted' &&
+        !!p.root &&
+        (!existing || existing.root === p.root);
       p.connections = p.connections || [];
       if (p.id) {
+        if (existing && existing.root !== p.root)
+          for (const related of rooms.filter((x) => x.project === p.id && x.draftId)) {
+            delete related.draftId;
+            persist(related);
+          }
         const project = must(projects.find((x) => x.id === p.id));
         Object.assign(project, p, { decisions: project.decisions });
       } else {
@@ -597,6 +718,8 @@ export function start(port = 4317, infer = run) {
     }
     if (action === 'room') {
       must(!jobs.has(r.id), 'Wait until all participants finish.');
+      must(!b.project || projects.some((p) => p.id === b.project), 'Project not found.');
+      if (r.project !== b.project) delete r.draftId;
       Object.assign(r, {
         title: b.title.trim() || 'New chat',
         rules: b.rules,
@@ -626,6 +749,10 @@ export function start(port = 4317, infer = run) {
         independent: b.independent,
       };
 
+      const routing = needsInterpretation(b, current, projectOf(r), targets);
+      if (r.draftId && !b.blind) current.autoApply = false;
+      if (current.mode === 'team' && current.access === 'build' && targets.length > 1)
+        current.role = 'builder';
       const q = r.messages.find((x) => x.id === b.quote);
       if (q) current.quote = { by: q.by, text: q.text.slice(0, 1600) };
       const compact = autoSummary(r, past, current);
@@ -642,6 +769,7 @@ export function start(port = 4317, infer = run) {
       );
       return {
         targets,
+        routing: routing ? routingPrompt(current, past, projectOf(r)) : undefined,
         access: current.access,
         autoApply: current.autoApply,
         prompt: ctx.prompt,
@@ -661,7 +789,7 @@ export function start(port = 4317, infer = run) {
         'Project access changed. Request the action again.',
       );
       must(
-        catalog(p, connections, r.messages.find((x) => x.id === m.parent)?.access, m.by).some(
+        catalog(p, connections, m.access || r.messages.find((x) => x.id === m.parent)?.access, m.by).some(
           (x) => x.name === req.tool,
         ),
         'Tool is disabled for this project.',
@@ -717,6 +845,152 @@ export function start(port = 4317, infer = run) {
       projects,
     });
   }
+  return {
+    api,
+    settings,
+    watchers,
+    activeControllers,
+    jobs,
+    rooms,
+    projects,
+    persist,
+    ownsNonce: (state) => connections.some((c) => c.nonce && c.nonce === state),
+    async oauth(u) {
+      const c = must(
+        connections.find((c) => c.nonce && c.nonce === u.searchParams.get('state') && c.expires > now()),
+        'Sign-in expired.',
+      );
+      const code = must(u.searchParams.get('code'), 'Sign-in cancelled.');
+      delete c.nonce;
+      saveConnections();
+      await mcp(c, origin, saveConnections, { code });
+    },
+  };
+}
+
+export function start(port = 4317, infer = run) {
+  process.umask(0o077);
+  fs.mkdirSync(join(data, 'work'), { recursive: true });
+  const db = new DatabaseSync(join(data, 'meetup.sqlite'));
+  db.exec(
+    'PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS records (id TEXT PRIMARY KEY, value TEXT NOT NULL);',
+  );
+  const origin = 'http://127.0.0.1:' + port;
+  const profiles = new Map([['default', openProfile(db, origin, infer, '')]]);
+  for (const { id } of db.prepare("SELECT id FROM records WHERE id GLOB 'profile/*/settings'").all()) {
+    const key = id.split('/')[1];
+    if (/^[a-f0-9-]{36}$/.test(key))
+      profiles.set(key, openProfile(db, origin, infer, 'profile/' + key + '/'));
+  }
+  function profile(id) {
+    return must(profiles.get(id), 'Unknown profile. Choose a profile again.');
+  }
+  function profileName(input, current) {
+    const name = typeof input === 'string' && input.trim();
+    must(name && name.length <= 48, 'Enter a profile name up to 48 characters.');
+    const duplicate = Array.from(profiles.values()).some(
+      (p) => p !== current && (p.settings.name || 'You').toLowerCase() === name.toLowerCase(),
+    );
+    must(!duplicate, 'Choose a different profile name.');
+    return name;
+  }
+  const installRoot = process.env.MEETUP_RELEASE && process.env.MEETUP_INSTALL_ROOT;
+  let updating = false;
+  async function update(selected, body) {
+    const r = must(
+      selected.rooms.find((x) => x.id === body.room),
+      'Chat unavailable.',
+    );
+    const project = must(
+      selected.projects.find((p) => p.id === r.project),
+      'No project.',
+    );
+    must(
+      installRoot && project.root === installRoot && project.permission === 'trusted',
+      'Select the installed Trusted project.',
+    );
+    must(!r.draftId, 'Apply or set aside the draft first.');
+    if (body.preview) return previewRelease(installRoot);
+    must(body.confirm === true && body.workspaceKey === project.workspaceKey, 'Review the update first.');
+    must(
+      [...profiles.values()].every((p) => p.jobs.size === 0),
+      'Wait for all profiles to finish.',
+    );
+    updating = true;
+    try {
+      const { result, candidate } = await prepareUpdate(project, body.revision);
+      r.messages.push({
+        by: 'tool',
+        note: true,
+        id: uid(),
+        at: now(),
+        text: result.text,
+        check: {
+          ok: result.ok,
+          runs: result.runs,
+          dependencies: result.dependencies,
+          command: 'verify',
+          at: now(),
+        },
+      });
+      selected.persist(r);
+      must(
+        result.ok && candidate,
+        'Checks failed. See the report in chat. The current app is still running.',
+      );
+      const backup = join(data, 'before-update-' + candidate.id + '.sqlite');
+      db.prepare('VACUUM INTO ?').run(backup);
+      activateRelease(candidate);
+      setTimeout(() => {
+        server.stop();
+        server.closeAllConnections();
+      }, 500);
+      return { release: candidate.id };
+    } catch (e) {
+      updating = false;
+      throw e;
+    }
+  }
+  async function dispatch(action, body, id) {
+    if (action === 'version')
+      return { release: server.ready ? process.env.MEETUP_RELEASE || '' : '', updating };
+    must(
+      !updating || ['profiles', 'state', 'chat'].includes(action),
+      'Local update in progress. Wait until it finishes.',
+    );
+    if (action === 'deployPreview' || action === 'deployLocal') {
+      must(id === 'default', 'Use the original profile to update Meetup.');
+      return update(profile(id), { ...body, preview: action === 'deployPreview' });
+    }
+    if (action === 'profiles')
+      return Array.from(profiles, ([id, p]) => ({ id, name: p.settings.name || 'You' }));
+    if (action === 'create-profile') {
+      const name = profileName(body.name);
+      const key = uid();
+      db.exec('BEGIN');
+      try {
+        const created = openProfile(db, origin, infer, 'profile/' + key + '/', name);
+        db.exec('COMMIT');
+        profiles.set(key, created);
+        return { id: key };
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    }
+    // Existing tabs without a profile header belong to the original user.
+    const selected = profile(id ?? 'default');
+    if (
+      action === 'settings' &&
+      typeof body.settings?.name === 'string' &&
+      body.settings.name !== selected.settings.name
+    ) {
+      body.settings.name = profileName(body.settings.name, selected);
+    }
+    const result = await selected.api(action, body);
+    if (action === 'state' && id === 'default' && installRoot) result.installRoot = installRoot;
+    return result;
+  }
   const server = http.createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -729,19 +1003,15 @@ export function start(port = 4317, infer = run) {
       must(req.headers.host === '127.0.0.1:' + port, 'Invalid host.');
       const u = new URL(req.url, origin);
       if (req.method === 'GET' && u.pathname === '/oauth') {
-        const c = must(
-          connections.find((c) => c.nonce && c.nonce === u.searchParams.get('state') && c.expires > now()),
-          'Sign-in expired.',
-        );
-        const code = must(u.searchParams.get('code'), 'Sign-in cancelled.');
-        delete c.nonce;
-        saveConnections();
-        await mcp(c, origin, saveConnections, { code });
+        const state = u.searchParams.get('state');
+        const owner = Array.from(profiles.values()).find((p) => p.ownsNonce(state));
+        await must(owner, 'Sign-in expired.').oauth(u);
         res.end('Connected. You can close this tab and return to Meetup.');
         return;
       }
       must(!req.headers.origin || req.headers.origin === origin, 'Blocked cross-origin request.');
       if (req.method === 'GET' && u.pathname === '/events') {
+        const { watchers } = profile(u.searchParams.get('profile') ?? 'default');
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
         res.write(': connected\n\n');
         watchers.add(res);
@@ -760,7 +1030,11 @@ export function start(port = 4317, infer = run) {
           must(size <= 24000000, 'Upload exceeds size limit.');
           chunks.push(chunk);
         }
-        const result = await api(u.pathname.slice(5), JSON.parse(Buffer.concat(chunks)));
+        const result = await dispatch(
+          u.pathname.slice(5),
+          JSON.parse(Buffer.concat(chunks)),
+          req.headers['x-meetup-profile'],
+        );
         res.setHeader('Content-Type', 'application/json');
         res.end(JSON.stringify(result));
         return;
@@ -786,8 +1060,10 @@ export function start(port = 4317, infer = run) {
   server.on('close', () => db.close());
   server.listen(port, '127.0.0.1');
   server.stop = () => {
-    for (const group of activeControllers.values()) for (const ctl of group.values()) ctl.abort();
-    for (const w of watchers) w.end();
+    for (const { activeControllers, watchers } of profiles.values()) {
+      for (const group of activeControllers.values()) for (const ctl of group.values()) ctl.abort();
+      for (const w of watchers) w.end();
+    }
     server.close();
   };
   return server;

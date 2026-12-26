@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { summarySource, extractSummary, ids, people, taskStates, taskOwners } from './core.mjs';
 import { workspacePaths, indexFiles, showPatch, applyPatch, gitReview, runCheck } from './workspace.mjs';
 import { folder } from './tools.mjs';
+import { activeDraft } from './team.mjs';
 export async function actions(
   action,
   b,
@@ -17,10 +18,13 @@ export async function actions(
     r.updated = Date.now();
     persist(r);
   };
-  if (action === 'inventory') return { files: workspacePaths(project) };
-  if (action === 'paths') {
-    if (!project?.root) return [];
-    const paths = indexFiles(folder(project.root)).filter((s) => /^[\w./-]+$/.test(s));
+  if (action === 'inventory' || action === 'paths') {
+    if (!project?.root && action === 'paths') return [];
+    const draft = activeDraft(r, project, { blind: b.blind, independent: b.independent }, get);
+    const proposed = draft?.message.patch.files || [];
+    if (action === 'inventory')
+      return { files: [...new Set([...workspacePaths(project), ...proposed])].sort() };
+    const paths = [...indexFiles(folder(project.root)), ...proposed].filter((s) => /^[\w./-]+$/.test(s));
     return [
       ...new Set(paths.flatMap((p) => (p.includes('/') ? [p.slice(0, p.lastIndexOf('/') + 1), p] : [p]))),
     ].sort();
@@ -91,6 +95,7 @@ export async function actions(
       messages: structuredClone(r.messages.slice(0, r.messages.indexOf(message) + 1)),
     };
     delete fork.compact;
+    delete fork.draftId;
     for (const m of fork.messages) {
       delete m.request;
       delete m.patch;
@@ -195,6 +200,27 @@ export async function actions(
       return { text: result.text, through };
     });
   }
+  if (action === 'draft') {
+    if (b.id) {
+      const batch = get('patch/' + message?.id);
+      check(
+        message?.patch?.state === 'pending' &&
+          project?.id === batch?.project &&
+          project?.root === batch?.root,
+        'Choose a pending change in this project.',
+      );
+    }
+    r.draftId = b.id || '';
+    persist(r);
+    return {};
+  }
+  if (action === 'archivePatch') {
+    check(message?.patch?.state === 'pending', 'Only pending proposals can be archived.');
+    message.patch.state = 'archived';
+    if (r.draftId === message.id) delete r.draftId;
+    persist(r);
+    return {};
+  }
   if (action === 'patch') {
     const batch = get('patch/' + message?.id);
     check(
@@ -202,10 +228,12 @@ export async function actions(
       'Project or proposal changed.',
     );
     const reverse = message.patch.state === 'applied';
-    check(message.patch.state !== 'undone', 'Already undone.');
+
     if (!b.confirm) return { diff: showPatch(batch, reverse), reverse };
+    check(['applied', 'pending'].includes(message.patch.state), 'This proposal is no longer active.');
     check(b.reverse === reverse, 'Review the current diff first.');
     applyPatch(project, batch, reverse);
+    if (r.draftId === message.id) delete r.draftId;
     message.patch.state = reverse ? 'undone' : 'applied';
     note('tool', (reverse ? 'Reverted ' : 'Applied ') + message.patch.files.join(', '));
     return {};

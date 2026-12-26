@@ -61,12 +61,13 @@ export function indexFiles(root) {
   walk('');
   return list;
 }
-export function referenced(project, text) {
+export function referenced(project, text, draft) {
   if (!project?.root || !/(?:^|\s)#[\w-]/.test(text)) return [];
   const root = folder(project.root);
   if (root !== project.root) throw Error('Select the original project folder.');
   const names = new Set();
-  const files = indexFiles(root);
+  const proposed = new Map(draft?.changes.map((c) => [c.name, c.body]));
+  const files = [...new Set([...indexFiles(root), ...proposed.keys()])];
   for (const match of text.matchAll(/(?:^|\s)#([\w./-]+)/g)) {
     const part = match[1].replace(/\.$/, '');
     const selected = files.filter((f) => (part.endsWith('/') ? f.startsWith(part) : f === part));
@@ -76,7 +77,7 @@ export function referenced(project, text) {
   if (names.size > 25) throw Error('Reference up to 25 files at once.');
   let bytes = 0;
   return [...names].map((name) => {
-    const text = fileAction(project, { tool: 'files.read', args: { path: name } });
+    const text = proposed.get(name) ?? fileAction(project, { tool: 'files.read', args: { path: name } });
     if ((bytes += Buffer.byteLength(text)) > 200000) throw Error('Referenced files exceed 200 KB.');
     return { name, text, ref: true };
   });
@@ -106,7 +107,7 @@ function readTree(root) {
   }
   return files;
 }
-export function copyProject(project) {
+export function copyProject(project, draft) {
   const root = folder(project?.root);
   if (!root || root !== project.root) throw Error('Choose the original project folder first.');
   const before = readTree(root);
@@ -117,18 +118,31 @@ export function copyProject(project) {
       fs.mkdirSync(dirname(join(dir, name)), { recursive: true });
       fs.writeFileSync(join(dir, name), body, { flag: 'wx' });
     }
+    if (draft) {
+      if (draft.root !== root || draft.project !== project.id)
+        throw Error('Draft belongs to another project.');
+      writeChanges({ ...draft, root: dir }, false);
+    }
+    const initial = draft ? readTree(dir) : before;
     return {
       dir,
-      paths: [...before.keys()],
+      paths: [...initial.keys()],
       clean,
       changed() {
         if (fs.existsSync(join(dir, '.git'))) throw Error('Unexpected repository inside project copy.');
         const after = readTree(dir);
-        return after.size !== before.size || [...after].some(([path, text]) => before.get(path) !== text);
+        return after.size !== initial.size || [...after].some(([path, text]) => initial.get(path) !== text);
       },
       changes() {
         if (fs.existsSync(join(dir, '.git'))) throw Error('Unexpected repository inside project copy.');
         const after = readTree(dir);
+        // Revisions are cumulative against the checkout, not the previous draft.
+        if (
+          draft &&
+          after.size === initial.size &&
+          [...after].every(([name, text]) => initial.get(name) === text)
+        )
+          return { root, changes: [] };
         const changes = [];
         for (const [name, body] of after) {
           const old = before.get(name) ?? null;
@@ -137,7 +151,7 @@ export function copyProject(project) {
         }
         if (changes.length > 100 || Buffer.byteLength(JSON.stringify(changes)) > 2000000)
           throw Error('Patch exceeds 100 files or 2 MB. Split the task.');
-        const missing = [...before.keys()].some((name) => !after.has(name));
+        const missing = [...initial.keys()].some((name) => !after.has(name));
         const truncated = changes.some(
           (c) =>
             c.old?.trim() && (!c.body.trim() || (c.old.length > 500 && c.body.length < c.old.length / 2)),
@@ -351,7 +365,7 @@ async function executeCheck(command, home, port, signal) {
   }
 }
 
-export async function runCheck(project, batch, command, signal, applied = false) {
+export async function runCheck(project, batch, command, signal, applied = false, onVerified) {
   const selected = command === 'verify' ? ['npm', 'build'] : [command];
   if (
     typeof command !== 'string' ||
@@ -362,8 +376,9 @@ export async function runCheck(project, batch, command, signal, applied = false)
   const work = copyProject(project);
   try {
     if (batch && applied) {
+      const snapshot = readTree(work.dir);
       for (const c of batch.changes)
-        if (fileAction({ root: work.dir }, { tool: 'files.read', args: { path: c.name } }) !== c.body)
+        if (snapshot.get(c.name) !== c.body)
           throw Error(c.name + ' changed since apply. Run project checks instead.');
     } else if (batch) writeChanges({ ...batch, root: work.dir }, false);
     const dependencies = command !== 'python' && (await copyDependencies(project.root, work.dir));
@@ -373,8 +388,10 @@ export async function runCheck(project, batch, command, signal, applied = false)
       runs.push(await executeCheck(key, work.dir, port, signal));
       if (signal?.aborted) break;
     }
+    const ok = runs.length === selected.length && runs.every((r) => r.ok) && !signal?.aborted;
+    if (ok && onVerified) onVerified(join(work.dir, 'dist'));
     return {
-      ok: runs.every((r) => r.ok),
+      ok,
       dependencies,
       runs: runs.map(({ text, ...result }) => result),
       text: runs.map((r) => r.text).join('\n\n'),

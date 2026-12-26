@@ -53,7 +53,8 @@ import {
   taskOwners,
 } from '../core.mjs';
 import { ModelRow, type Catalog, type Choices } from './Models';
-import { workspaceMode } from '../intent.mjs';
+import { ProfilePicker } from './Profiles';
+import { composerMode, workspaceMode, needsInterpretation } from '../intent.mjs';
 import './style.css';
 
 const permissions: Record<string, string> = {
@@ -79,9 +80,10 @@ type Room = {
   persistent?: boolean;
   compact?: Obj;
   parentRoom?: string;
+  draftId?: string;
   decisions?: Obj[];
 };
-type State = { settings: Obj; projects: Obj[]; rooms: Room[]; connections: Obj[] };
+type State = { installRoot?: string; settings: Obj; projects: Obj[]; rooms: Room[]; connections: Obj[] };
 const labels: Record<string, string> = people;
 const clientNames: Record<string, string> = {
   chatgpt: 'Codex CLI',
@@ -90,10 +92,10 @@ const clientNames: Record<string, string> = {
 };
 const providers = ['chatgpt', 'gemini', 'claude'];
 const time = (at: number) => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-async function api(action: string, payload: Obj = {}) {
+async function post(action: string, payload: Obj = {}, profileId = 'default') {
   const res = await fetch('/api/' + action, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Meetup': '1' },
+    headers: { 'Content-Type': 'application/json', 'X-Meetup': '1', 'X-Meetup-Profile': profileId },
     body: JSON.stringify(payload),
   });
   const data = await res.json();
@@ -201,14 +203,29 @@ function readAttachment(file: File): Promise<Obj> {
     });
   return file.text().then((text) => ({ ...info, text }));
 }
-function App() {
+function Meetup() {
+  const [id, choose] = useState('');
+  return id ? (
+    <App key={id} profileId={id} switchProfile={() => choose('')} />
+  ) : (
+    <ProfilePicker post={post} choose={choose} />
+  );
+}
+
+function App({ profileId, switchProfile }: { profileId: string; switchProfile: () => void }) {
+  const api = (action: string, payload: Obj = {}) => post(action, payload, profileId);
+  const chatKey = profileId === 'default' ? 'meetupChat' : 'meetupChat:' + profileId;
+
   const [checking, setChecking] = useState('');
+  const [outdated, setOutdated] = useState(false);
+  const initialRelease = useRef<string | undefined>(undefined);
   const [catalog, setCatalog] = useState<Catalog>({});
   const [loadingModels, setLoadingModels] = useState(false);
   const [paths, setPaths] = useState<string[]>([]),
     [cursor, setCursor] = useState(0),
     [choice, setChoice] = useState(0);
-  const [access, setAccess] = useState('auto'),
+  const [selectedMode, setSelectedMode] = useState<{ key: string; value: string }>();
+  const [access, setAccess] = useState(''),
     [delegation, setDelegation] = useState(false);
   const [independent, setIndependent] = useState(''),
     [review, setReview] = useState('');
@@ -225,7 +242,7 @@ function App() {
   }
   const [state, S] = useState<State>(),
     [room, R] = useState<Room>(),
-    [active, A] = useState(localStorage.meetupChat || ''),
+    [active, A] = useState(localStorage.getItem(chatKey) || ''),
     [collapsed, C] = useState(innerWidth < 780),
     [query, Q] = useState(''),
     [matches, M] = useState<string[]>([]),
@@ -237,7 +254,7 @@ function App() {
     [files, F] = useState<Obj[]>([]),
     [quote, U] = useState<Obj>(),
     [edit, B] = useState(''),
-    [mode, O] = useState('parallel'),
+    [mode, O] = useState('auto'),
     [blind, H] = useState(false),
     [sending, Y] = useState(false),
     [showTags, T] = useState(false);
@@ -277,9 +294,15 @@ function App() {
   useEffect(() => {
     setPaths([]);
     refresh().catch(fail);
-    const stream = new EventSource('/events');
+    const stream = new EventSource('/events?profile=' + encodeURIComponent(profileId));
     stream.onopen = () => {
       K(true);
+      api('version')
+        .then(({ release }) => {
+          initialRelease.current ??= release;
+          setOutdated(initialRelease.current !== release);
+        })
+        .catch(() => {});
       refresh().catch(fail);
     };
     stream.onerror = () => K(false);
@@ -338,7 +361,8 @@ function App() {
     L(type);
   }
   function reset() {
-    setAccess('auto');
+    setAccess('');
+    O('auto');
     setDelegation(false);
     setIndependent('');
     setReview('');
@@ -372,11 +396,11 @@ function App() {
       reset();
       if (old) {
         D(old.draft);
-        setAccess(old.access || 'auto');
+        setAccess(old.access || '');
         F(old.files);
         U(old.quote);
         B(old.edit);
-        O(old.mode);
+        O(old.mode || 'auto');
         H(old.blind);
         N(old.note);
         setOnce(old.once);
@@ -384,7 +408,7 @@ function App() {
         setReview(old.review || '');
       }
       A(id);
-      localStorage.meetupChat = id;
+      localStorage.setItem(chatKey, id);
       follow.current = true;
     }
     if (innerWidth < 780) C(true);
@@ -445,7 +469,7 @@ function App() {
     const t = completion(text, pos);
     T(!!t && !note);
     if (t?.kind === '#' && project?.root && (!paths.length || !t.query))
-      api('paths', { room: active }).then(setPaths).catch(fail);
+      api('paths', { room: active, blind, independent }).then(setPaths).catch(fail);
   }
   function decision(m?: Obj) {
     open('Decision', { text: m?.text || '', id: m?.id, project: !!project });
@@ -500,17 +524,31 @@ function App() {
     T(false);
     input.current?.focus();
   };
-  const chosen = project?.root && (project.write || access !== 'build') ? access : 'auto';
+  // Draft overrides (review, retry, edit) expire on send. Only an explicit
+  // selector change sets a preference for this browser, profile, chat and workspace.
+  const modeKey = JSON.stringify(['meetupMode', profileId, active, project?.id, project?.workspaceKey]);
+  const savedMode = selectedMode?.key === modeKey ? selectedMode.value : localStorage.getItem(modeKey);
+  const chosen = composerMode(access, savedMode, project);
   const preview = workspaceMode(
-    { text: draft, access: chosen, independent, review, blind, quote },
+    { text: draft, access: chosen, independent, review, blind, quote, mode: mode === 'auto' ? 'team' : mode },
     before,
     project,
     targets,
   );
-  const native = targets.length > 0 && preview.access !== 'discuss';
+  const routing = needsInterpretation(
+    { access: chosen, text: draft, independent, review },
+    preview,
+    project,
+    targets,
+  );
+  if (cur.draftId && !blind) preview.autoApply = false;
+  const native = targets.length > 0 && (routing || preview.access !== 'discuss');
+  const team = targets.length > 1 && project?.write && (routing || preview.access === 'build');
+  const workflow =
+    team && mode === 'auto' ? 'team' : mode === 'auto' || (mode === 'team' && !team) ? 'parallel' : mode;
   const payload = {
     expected: targets,
-    preview: { ...preview, cursor: before.at(-1)?.id },
+    preview: { ...preview, draftId: cur.draftId, cursor: before.at(-1)?.id },
     workspaceKey: project?.workspaceKey,
     access: chosen,
     delegation,
@@ -519,7 +557,7 @@ function App() {
     room: active,
     text: draft,
     files,
-    mode,
+    mode: workflow,
     note,
     blind,
     quote: quote?.id,
@@ -638,6 +676,71 @@ function App() {
     open('Task', { ...task, status: suggestion.status, detail: suggestion.detail, suggested: true });
   }
   const visible = cur.messages;
+  const patches = visible.filter((m) => m.patch).reverse();
+  const shared = visible.find((m) => m.id === cur.draftId);
+  const pending = patches.filter((m) => m.patch.state === 'pending');
+  function patchControls(m: Obj) {
+    const openChange = ['pending', 'applied'].includes(m.patch.state);
+    return (
+      <div className="pills">
+        {openChange ? (
+          <button disabled={cur.busy} onClick={() => inspectChanges(m.id)}>
+            {m.patch.state === 'pending' ? 'Review changes' : 'Review undo'} ({m.patch.files.length})
+          </button>
+        ) : (
+          <span className="flag">{m.patch.state}</span>
+        )}
+        {!openChange && (
+          <button
+            onClick={() =>
+              act(async () =>
+                open('Context', { prompt: (await action('patch', { id: m.id })).diff, history: true }),
+              )
+            }
+          >
+            View saved diff
+          </button>
+        )}
+        {m.patch.state === 'pending' && (
+          <>
+            <button
+              disabled={cur.busy}
+              onClick={() => quick('draft', { id: cur.draftId === m.id ? '' : m.id })}
+            >
+              {cur.draftId === m.id ? 'Use checkout' : 'Use as draft'}
+            </button>
+            <button disabled={cur.busy} onClick={() => quick('archivePatch', { id: m.id })}>
+              Archive proposal
+            </button>
+          </>
+        )}
+        <button
+          onClick={() => {
+            close();
+            setReview(m.id);
+            setAccess('discuss');
+            input.current?.focus();
+          }}
+        >
+          Attach diff for review
+        </button>
+        {openChange && (
+          <button
+            disabled={!!cur.busy}
+            onClick={() =>
+              open('Run checks', { id: m.id, applied: m.patch.state === 'applied', command: 'verify' })
+            }
+          >
+            {m.patch.check
+              ? m.patch.check.ok
+                ? 'Last check passed / Run again'
+                : 'Check failed / Run again'
+              : 'Run checks'}
+          </button>
+        )}
+      </div>
+    );
+  }
   return (
     <div className={'app ' + (collapsed ? 'collapsed' : '')}>
       {!collapsed && <div className="veil" onClick={() => C(true)} />}
@@ -716,6 +819,23 @@ function App() {
           {!list.length && <p className="empty">No chats here yet.</p>}
         </div>
         <div className="foot">
+          <button
+            className="row"
+            disabled={sending || working}
+            onClick={() => {
+              const unsent = (d: Obj) => d.draft || d.files?.length || d.edit || d.quote || d.review;
+              if (
+                (unsent({ draft, files, edit, quote, review }) ||
+                  Object.entries(drafts.current).some(([id, d]) => id !== active && unsent(d))) &&
+                !window.confirm('Switching profiles discards unsent drafts in this tab. Continue?')
+              )
+                return;
+              switchProfile();
+            }}
+          >
+            <UsersRound />
+            Switch profile
+          </button>
           <button className="row" onClick={() => settingsForm('Profile & memory')}>
             <Brain />
             Profile & memory
@@ -728,7 +848,7 @@ function App() {
             <Plug />
             Connections
           </button>
-          <button className="userBar" onClick={() => settingsForm('Models')}>
+          <button className="userBar" onClick={() => settingsForm('Profile & memory')}>
             <Avatar id="user" name={settings.name} />
             <span>
               {settings.name || 'You'}
@@ -758,6 +878,13 @@ function App() {
             </button>
           </div>
           <div className="grow" />
+          {project?.root && (
+            <button className="secondary taskButton" title="Project changes" onClick={() => open('Changes')}>
+              <FileText />
+              <span>Changes</span>
+              {pending.length > 0 && <small>{pending.length}</small>}
+            </button>
+          )}
           {project && (
             <button className="secondary taskButton" title="Project tasks" onClick={() => open('Tasks')}>
               <ListChecks />
@@ -785,6 +912,14 @@ function App() {
             <MoreHorizontal />
           </IconButton>
         </header>
+        {outdated && (
+          <div className="updateNotice">
+            A new version is running. Save your drafts before reloading.
+            <button className="secondary" onClick={() => location.reload()}>
+              Reload
+            </button>
+          </div>
+        )}
         {!connected && <div className="warning">Reconnecting to Meetup...</div>}
         <section
           className="thread"
@@ -796,9 +931,8 @@ function App() {
         >
           {!visible.length ? (
             <div className="welcome">
-              <div className="hello">New conversation</div>
-              <h1>Who should weigh in?</h1>
-              <p>Tag a teammate to reply, or write a note for later.</p>
+              <h1>Start a conversation</h1>
+              <p>Choose who to bring in. You can add others at any time.</p>
               <div className="members">
                 {providers.map((id) => (
                   <button
@@ -834,6 +968,7 @@ function App() {
                           {modeNames[m.access]}
                         </span>
                       )}
+                      {m.role && <span className="flag">{m.role}</span>}
                       {m.blind && <span className="flag">No history</span>}
                       {m.model && (
                         <small title={m.model}>
@@ -875,12 +1010,12 @@ function App() {
                               title="Edit and replace last turn"
                               click={() => {
                                 reset();
-                                if (!m.automatic && m.access) setAccess(m.access);
+                                setAccess(m.automatic ? 'auto' : m.access || 'auto');
                                 N(!!m.note);
                                 D(m.text);
                                 B(m.id);
                                 F((m.files || []).filter((f: Obj) => !f.ref));
-                                O(m.mode);
+                                O(m.mode || 'auto');
                                 H(m.blind);
                                 U(undefined);
                                 input.current?.focus();
@@ -973,6 +1108,7 @@ function App() {
                               title="Prepare a draft with the latest results and diff. Clear any draft first."
                               onClick={() => {
                                 reset();
+                                setAccess('plan');
                                 setReview(m.check.proposal);
                                 D(
                                   '@' +
@@ -991,48 +1127,23 @@ function App() {
                       </div>
                     )}
                     {m.patch && (
-                      <div className="pills">
-                        {m.patch.automatic && m.patch.state === 'applied' && (
-                          <span className="flag">Applied automatically</span>
-                        )}
-                        <button
-                          disabled={cur.busy || m.patch.state === 'undone'}
-                          onClick={() => inspectChanges(m.id)}
-                        >
-                          {m.patch.state === 'pending'
-                            ? 'Review changes'
-                            : m.patch.state === 'applied'
-                              ? 'Review undo'
-                              : 'Undone'}{' '}
-                          ({m.patch.files.length})
-                        </button>
-                        <button
-                          onClick={() => {
-                            setReview(m.id);
-                            setAccess('discuss');
-                            input.current?.focus();
-                          }}
-                        >
-                          Attach diff for review
-                        </button>
-                        {['pending', 'applied'].includes(m.patch.state) && (
-                          <button
-                            disabled={!!cur.busy}
-                            onClick={() =>
-                              open('Run checks', {
-                                id: m.id,
-                                applied: m.patch.state === 'applied',
-                                command: 'verify',
-                              })
-                            }
-                          >
-                            {m.patch.check
-                              ? m.patch.check.ok
-                                ? 'Last check passed / Run again'
-                                : 'Check failed / Run again'
-                              : 'Run checks'}
-                          </button>
-                        )}
+                      <div className="changeCard">
+                        <div>
+                          <FileText />{' '}
+                          <strong>
+                            {m.patch.state === 'applied'
+                              ? m.patch.automatic
+                                ? 'Applied automatically'
+                                : 'Applied'
+                              : m.id === cur.draftId
+                                ? 'Shared draft'
+                                : m.patch.state === 'pending'
+                                  ? 'Pending review'
+                                  : 'Change history'}
+                          </strong>
+                        </div>
+                        <code>{m.patch.files.join(', ')}</code>
+                        {patchControls(m)}
                       </div>
                     )}
                     {m.suggestion && (
@@ -1069,7 +1180,7 @@ function App() {
                           const original = visible.find((x) => x.id === m.parent);
                           if (original) {
                             reset();
-                            if (!original.automatic && original.access) setAccess(original.access);
+                            setAccess(original.automatic ? 'auto' : original.access || 'auto');
                             N(false);
                             D(
                               '@' +
@@ -1102,6 +1213,15 @@ function App() {
               addFiles(Array.from(e.dataTransfer.files));
             }}
           >
+            {shared && !blind && !independent && (
+              <div className="quote">
+                <FileText />
+                Shared draft by {author(shared.by)} / {shared.patch.files.length} files
+                <button className="quiet" onClick={() => open('Changes')}>
+                  Manage
+                </button>
+              </div>
+            )}
             {(quote || edit) && (
               <div className="quote">
                 <Reply />
@@ -1247,14 +1367,22 @@ function App() {
               {project?.root && (
                 <select
                   aria-label="Workspace mode"
+                  title="Keep this choice for this chat. Auto chooses a mode per message."
                   value={chosen}
                   onChange={(e) => {
-                    setAccess(e.target.value);
+                    localStorage.setItem(modeKey, e.target.value);
+                    setSelectedMode({ key: modeKey, value: e.target.value });
+                    setAccess('');
                     setDelegation(false);
                   }}
                 >
                   <option value="auto">
-                    Auto{targets.length && draft.trim() ? ' / ' + modeNames[preview.access] : ''}
+                    Auto
+                    {targets.length && draft.trim()
+                      ? routing
+                        ? ' / Decide'
+                        : ' / ' + modeNames[preview.access]
+                      : ''}
                   </option>
                   <option value="discuss">Discuss</option>
                   <option value="plan">Plan</option>
@@ -1267,7 +1395,8 @@ function App() {
                 </IconButton>
               )}
               {targets.length > 1 && (
-                <select aria-label="Reply mode" value={mode} onChange={(e) => O(e.target.value)}>
+                <select aria-label="Reply mode" value={workflow} onChange={(e) => O(e.target.value)}>
+                  {team && <option value="team">Build + review</option>}
                   <option value="parallel">Independent</option>
                   <option value="sequential">Sequential</option>
                 </select>
@@ -1313,13 +1442,17 @@ function App() {
               {note
                 ? 'Silent note. Mentions will be ignored.'
                 : targets.length
-                  ? (activeTarget ? 'Continuing with ' : 'Reply from ') +
-                    targets.map(author).join(', ') +
-                    (preview.access === 'build'
-                      ? preview.autoApply
-                        ? ' / Applies locally with undo'
-                        : ' / Review before applying'
-                      : '') +
+                  ? (team && workflow === 'team' ? '' : activeTarget ? 'Continuing with ' : 'Reply from ') +
+                    (workflow === 'team' && team
+                      ? author(targets[0]) + ' leads, ' + targets.slice(1).map(author).join(' & ') + ' review'
+                      : targets.map(author).join(', ')) +
+                    (routing
+                      ? ' / Auto checks intent first'
+                      : preview.access === 'build'
+                        ? preview.autoApply
+                          ? ' / Applies locally with undo'
+                          : ' / Review before applying'
+                        : '') +
                     (targets.length === 1
                       ? ' / ' +
                         ((once?.models?.[targets[0]] ?? settings.models[targets[0]]) ||
@@ -1332,7 +1465,9 @@ function App() {
             {project?.root && (
               <button
                 className="quiet"
-                onClick={() => act(async () => open('Workspace files', await action('inventory')))}
+                onClick={() =>
+                  act(async () => open('Workspace files', await action('inventory', { blind, independent })))
+                }
               >
                 <FolderOpen />
                 Files
@@ -1361,6 +1496,83 @@ function App() {
               </IconButton>
             </div>
             <div className="fields">
+              {modal === 'Update Meetup' && (
+                <>
+                  <p>
+                    Update the local app from <strong>{project?.root}</strong>. This runs tests and a
+                    production build, backs up the database, then restarts Meetup for all profiles. The new
+                    code runs with your Mac account's permissions.
+                  </p>
+                  {form.changed.length ? (
+                    <>
+                      <strong>Changed files since installation</strong>
+                      <pre>{form.changed.join('\n')}</pre>
+                      {form.blocked && (
+                        <p className="warning">
+                          Installer or dependency changes require npm run deploy from the checkout.
+                        </p>
+                      )}
+                      <details>
+                        <summary>Review source diff</summary>
+                        <pre>{form.diff}</pre>
+                      </details>
+                      <p>
+                        Check these changes first. Only saved files on disk are included. Pending proposals
+                        and Git publication are excluded.
+                      </p>
+                    </>
+                  ) : (
+                    <p>The installed version matches the checkout.</p>
+                  )}
+                  {working && (
+                    <p role="status">Verifying the checkout and waiting for Meetup to restart...</p>
+                  )}
+                </>
+              )}
+              {modal === 'Changes' && (
+                <>
+                  <div className="boardHead">
+                    <strong>{project?.title}</strong>
+                    {project?.write && (
+                      <button
+                        className="secondary"
+                        disabled={cur.busy}
+                        onClick={() => open('Run checks', { command: 'verify' })}
+                      >
+                        Check checkout
+                      </button>
+                    )}
+                  </div>
+                  <p>
+                    {cur.draftId
+                      ? 'Plan and Build include the shared draft. Further edits create a revision for approval.'
+                      : 'Plan and Build use the latest files on disk.'}
+                  </p>
+                  {state.installRoot &&
+                    project?.root === state.installRoot &&
+                    project?.permission === 'trusted' && (
+                      <button
+                        className="primary"
+                        disabled={cur.busy || !!cur.draftId}
+                        onClick={() => act(async () => open('Update Meetup', await action('deployPreview')))}
+                      >
+                        Update local Meetup
+                      </button>
+                    )}
+                  {!patches.length && <p>Changes made in this chat will appear here.</p>}
+                  {patches.map((m) => (
+                    <div className="changeCard" key={m.id}>
+                      <div>
+                        <strong>{author(m.by)}</strong> {m.patch.state}{' '}
+                        {cur.draftId === m.id && ' / Shared draft'}
+                        <time>{new Date(m.at).toLocaleString()}</time>
+                      </div>
+                      <code>{m.patch.files.join(', ')}</code>
+                      {patchControls(m)}
+                    </div>
+                  ))}
+                </>
+              )}
               {modal === 'Tasks' && (
                 <>
                   <div className="boardHead">
@@ -1793,9 +2005,20 @@ function App() {
                     </p>
                   )}
                   <p>
-                    Auto selects the mode for each message. MCP calls, checks and subagents still need your
-                    approval. Tool results join the shared chat.
+                    Manual modes stay selected per chat in this browser. For ambiguous requests, Auto can use
+                    an additional call to the first recipient to choose a mode. MCP calls and subagents
+                    require approval.
                   </p>
+                  {form.permission === 'trusted' && (
+                    <label className="toggle">
+                      <input
+                        type="checkbox"
+                        checked={!!form.autoCheck}
+                        onChange={(e) => editField('autoCheck', e.target.checked)}
+                      />
+                      Run npm tests and build in the sandbox after each edit. Check output joins the chat.
+                    </label>
+                  )}
                   {field('github', 'GitHub repository', 0, 'https://github.com/...')}
                   {field('notion', 'Notion page', 0, 'https://app.notion.com/...')}
                   {connections.length > 0 && (
@@ -2124,7 +2347,8 @@ function App() {
                   )}
                 </>
               )}
-              {modal === 'Context' && (
+              {modal === 'Context' && form.history && <pre>{form.prompt}</pre>}
+              {modal === 'Context' && !form.history && (
                 <>
                   <p>
                     {form.targets.length
@@ -2133,6 +2357,14 @@ function App() {
                     {form.resumed ? 'Resuming a client session. Earlier context stays with the client. ' : ''}{' '}
                     Models receive images separately. CLI settings may add further instructions.
                   </p>
+                  {form.routing && (
+                    <details>
+                      <summary>
+                        Auto will ask {author(form.targets[0])} to choose a mode. Final context may change.
+                      </summary>
+                      <pre>{form.routing}</pre>
+                    </details>
+                  )}
                   <pre>{form.prompt}</pre>
                 </>
               )}
@@ -2149,7 +2381,9 @@ function App() {
             </div>
             <div className="buttons">
               <button className="secondary" onClick={close}>
-                {['Connections', 'Context', 'Tasks', 'Workspace files'].includes(modal) ? 'Close' : 'Cancel'}
+                {['Connections', 'Context', 'Tasks', 'Workspace files', 'Changes'].includes(modal)
+                  ? 'Close'
+                  : 'Cancel'}
               </button>
               {![
                 'Context',
@@ -2158,12 +2392,32 @@ function App() {
                 'Message options',
                 'Tasks',
                 'Workspace files',
+                'Changes',
               ].includes(modal) && (
                 <button
                   className="primary"
-                  disabled={working}
+                  disabled={working || (modal === 'Update Meetup' && (!form.changed.length || form.blocked))}
                   onClick={() =>
                     act(async () => {
+                      if (modal === 'Update Meetup') {
+                        const { release } = await action('deployLocal', {
+                          workspaceKey: project?.workspaceKey,
+                          revision: form.revision,
+                          confirm: true,
+                        });
+                        for (let i = 0; i < 60; i++) {
+                          await new Promise((resolve) => setTimeout(resolve, 1000));
+                          const version = await api('version').catch(() => null);
+                          if (version?.release === release && !version.updating) {
+                            close();
+                            toast('Meetup updated. Reload when your drafts are saved.');
+                            return;
+                          }
+                        }
+                        throw Error(
+                          'Restart could not be verified. Check the login service and the server log.',
+                        );
+                      }
                       if (modal === 'Task') {
                         await action('task', { project: project?.id, task: form });
                         open('Tasks');
@@ -2176,6 +2430,7 @@ function App() {
                       else if (modal === 'Return to parent') select((await action('return', form)).id);
                       else if (modal === 'Second opinion') {
                         reset();
+                        setAccess('auto');
                         setIndependent(form.id);
                         F(form.files);
                         D('@' + form.provider + ' ' + form.text);
@@ -2246,32 +2501,36 @@ function App() {
                   }
                 >
                   {working
-                    ? 'Saving...'
-                    : modal === 'Native workspace'
-                      ? 'Start ' + preview.access
-                      : modal === 'Review changes'
-                        ? form.reverse
-                          ? 'Undo changes'
-                          : 'Apply changes'
-                        : modal === 'Decision'
-                          ? 'Approve decision'
-                          : modal === 'Second opinion'
-                            ? 'Prepare draft'
-                            : modal === 'Run checks'
-                              ? 'Run checks'
-                              : modal === 'Return to parent'
-                                ? 'Post note'
-                                : modal === 'Git review'
-                                  ? 'Attach diff'
-                                  : modal === 'Compact history'
-                                    ? 'Use summary'
-                                    : modal === 'Review action'
-                                      ? 'Approve once'
-                                      : modal === 'Project' && !form.id
-                                        ? 'Create project'
-                                        : modal === 'Models' && form.temporary
-                                          ? 'Use once'
-                                          : 'Save changes'}
+                    ? modal === 'Update Meetup'
+                      ? 'Updating...'
+                      : 'Saving...'
+                    : modal === 'Update Meetup'
+                      ? 'Verify and restart'
+                      : modal === 'Native workspace'
+                        ? 'Start ' + preview.access
+                        : modal === 'Review changes'
+                          ? form.reverse
+                            ? 'Undo changes'
+                            : 'Apply changes'
+                          : modal === 'Decision'
+                            ? 'Approve decision'
+                            : modal === 'Second opinion'
+                              ? 'Prepare draft'
+                              : modal === 'Run checks'
+                                ? 'Run checks'
+                                : modal === 'Return to parent'
+                                  ? 'Post note'
+                                  : modal === 'Git review'
+                                    ? 'Attach diff'
+                                    : modal === 'Compact history'
+                                      ? 'Use summary'
+                                      : modal === 'Review action'
+                                        ? 'Approve once'
+                                        : modal === 'Project' && !form.id
+                                          ? 'Create project'
+                                          : modal === 'Models' && form.temporary
+                                            ? 'Use once'
+                                            : 'Save changes'}
                 </button>
               )}
             </div>
@@ -2293,4 +2552,4 @@ function App() {
     </div>
   );
 }
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(<Meetup />);
