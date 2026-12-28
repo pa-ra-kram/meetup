@@ -375,6 +375,7 @@ async function executeCheck(command, home, port, signal) {
       TMPDIR: home,
       MEETUP_HOME: join(home, '.test-data'),
       CI: '1',
+      GIT_CONFIG_NOSYSTEM: '1',
       npm_config_offline: 'true',
       ...(port ? { MEETUP_TEST_PORT: String(port) } : {}),
     },
