@@ -1,3 +1,4 @@
+import { WorkspacePicker, MacStatus, type Companion } from './Mac';
 import { ProviderHealth } from './ProviderHealth';
 import {post, Avatar, IconButton, extraction, readAttachment} from './chat-ui';
 import { UpdateShortcut } from './UpdateShortcut';
@@ -90,7 +91,7 @@ type Room = {
   draftId?: string;
   decisions?: Obj[];
 };
-type State = { rehearsal?: boolean; installRoot?: string; settings: Obj; projects: Obj[]; rooms: Room[]; connections: Obj[] };
+type State = { companion?: Companion; rehearsal?: boolean; installRoot?: string; settings: Obj; projects: Obj[]; rooms: Room[]; connections: Obj[] };
 function ProposalVersion({ patch }: { patch: Obj }) {
   if (!patch.proposalId) return null;
   return (
@@ -375,6 +376,12 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
   if (!state || !room || active !== room.id)
     return <div className="loader">{error || 'Opening Meetup...'}</div>;
   const { settings, projects, rooms, connections } = state;
+  const mac = state.companion;
+  const macFolder = mac?.shares.find(s => s.root === form.root);
+  const macProject = !!form.root?.startsWith('mac:');
+  const projectConnections = macFolder?.freecad && mac?.tools.length
+    ? [...connections, {id:'mac-freecad',name:'FreeCAD on Mac (read only)', count:mac.tools.length}]
+    : connections;
   const developer = settings.developerMode === true;
   const cur = room,
     project = projects.find((p) => p.id === cur.project);
@@ -494,7 +501,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     preview: { ...preview, draftId: cur.draftId, cursor: before.at(-1)?.id },
     workspaceKey: project?.workspaceKey,
     access: chosen,
-    delegation,
+    delegation: !project?.root?.startsWith('mac:') && delegation,
     independent,
     review,
     room: active,
@@ -975,6 +982,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                   <div className="content">
                     <div className="meta">
                       <b>{author(m.by)}</b>
+                      {m.execution && <span className="flag">{m.execution}</span>}
                       <time>{time(m.at)}</time>
                       {m.historical && <span className="flag">Historical</span>}
                       {!m.historical && m.by === 'user' && !m.targets?.length && <span className="flag">Note</span>}
@@ -1481,6 +1489,8 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
               {developer ? '~' + estimate.toLocaleString() + ' tokens' : 'Context'}{cur.compact ? ' / compacted' : ''} <ChevronDown />
             </button>
             <span>
+              {project?.root?.startsWith('mac:') && <b className={mac?.online ? 'macHere' : 'macAway'}>
+                {mac?.online ? 'Mac' : 'Mac offline'} / </b>}
               {note
                 ? 'Silent note. Mentions will be ignored.'
                 : targets.length
@@ -1962,7 +1972,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                       </p>
                     ))}
                   </details>
-                  {targets.some((id) => id !== 'gemini') && (
+                  {!project?.root?.startsWith('mac:') && targets.some((id) => id !== 'gemini') && (
                     <>
                       <label className="toggle">
                         <input
@@ -2058,7 +2068,10 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
               {modal === 'Project' && (
                 <>
                   {field('title', 'Project name', 0, 'Project name')}
-                  {field('root', 'Local folder', 0, '/Users/.../project')}
+                  <WorkspacePicker mac={mac} root={form.root} choose={root =>
+                    V(v => ({ ...v, root, permission:'read', autoCheck:false, autoRepair:false,
+                      connections:(v.connections || []).filter((id:string) => id !== 'mac-freecad') }))} />
+                  {!macProject && field('root', lan ? 'Homeserver folder' : 'Local folder', 0, '/Users/.../project')}
                   <label className="field">
                     Project permission
                     <select
@@ -2070,7 +2083,8 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                           Ask each turn ({form.write ? 'review changes' : 'read only'})
                         </option>
                       )}
-                      {Object.entries(permissions).map(([value, label]) => (
+                      {Object.entries(permissions).filter(([value]) => !macProject || value === 'read' ||
+                        (value === 'review' && macFolder?.write)).map(([value, label]) => (
                         <option key={value} value={value}>
                           {label}
                         </option>
@@ -2120,7 +2134,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                   )}
                   {field('github', 'GitHub repository', 0, 'https://github.com/...')}
                   {field('notion', 'Notion page', 0, 'https://app.notion.com/...')}
-                  {connections.length > 0 && (
+                  {projectConnections.length > 0 && (
                     <>
                       <h3>Connected servers</h3>
                       <p>Allow requests from these participants. Each action still needs your approval.</p>
@@ -2141,7 +2155,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                           {author(id)}
                         </label>
                       ))}
-                      {connections.map((c) => (
+                      {projectConnections.map((c) => (
                         <label className="toggle" key={c.id}>
                           <input
                             type="checkbox"
@@ -2361,6 +2375,8 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
               )}
               {modal === 'Connections' && (
                 <>
+                  {mac && <MacStatus mac={mac} working={working} unpair={() =>
+                    act(async () => { await api('revokeMac',{confirm:true}); })} />}
                   {!state.rehearsal && <ProviderHealth check={()=>api('providerHealth')}/>}
                   <p>
                     Add a trusted MCP server. On a server installation the endpoint must also be approved on the host. Select it inside a project to expose its tools. Settings and tokens are stored unencrypted on the Meetup host.

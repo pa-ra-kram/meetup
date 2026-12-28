@@ -220,8 +220,11 @@ export function gateway(config, dir, now = Date.now) {
         if (path === '/change-pin') setPin(db, id, newPin);
         return issue(id);
       }
+      // Device traffic has one endpoint. The backend checks its separate
+      // bearer token. Never elevate this request to a browser session.
+      const device = post && path === '/companion/v1' && /^[a-f0-9]{64}$/.test(h['x-meetup-device'] || '');
       const asset = !post && ['/', '/app.js', '/app.css', '/icon.svg'].includes(path);
-      if (!asset && !profile) return end(401, 'Sign in to Meetup.');
+      if (!asset && !device && !profile) return end(401, 'Sign in to Meetup.');
       if (post && ['/logout', '/logout-all'].includes(path)) {
         if (h['x-meetup-profile'] !== profile) return end(401);
         if (path === '/logout-all') db.prepare('DELETE FROM sessions WHERE profile=?').run(profile);
@@ -231,23 +234,27 @@ export function gateway(config, dir, now = Date.now) {
         return json(200, {});
       }
       if (
-        !asset &&
+        !asset && !device &&
         (post
           ? !path.startsWith('/api/') || ['/api/create-profile', '/api/profiles'].includes(path)
           : !['/events', '/oauth'].includes(path))
       )
         return end(403);
       if (
-        (post && h['x-meetup-profile'] !== profile) ||
+        (!device && post && h['x-meetup-profile'] !== profile) ||
         (path === '/events' && url.searchParams.get('profile') !== profile)
       )
         return end(401);
       const headers = { ...identity, 'x-meetup-profile': profile || 'default' };
+      if (device) {
+        headers['x-meetup-profile'] = 'default';
+        headers['x-meetup-device'] = h['x-meetup-device'];
+      }
       for (const name of ['content-type', 'origin', 'x-meetup']) if (h[name]) headers[name] = h[name];
       const upstream = http.request(
         { hostname: '127.0.0.1', port: backendPort, method: req.method, path: path + url.search, headers },
         (response) => {
-          if (!asset && current(token) !== profile) {
+          if (!asset && !device && current(token) !== profile) {
             response.destroy();
             return end(401);
           }

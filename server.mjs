@@ -1,3 +1,4 @@
+import { loadBridge, isMac } from './bridge.mjs';
 import { preflight } from './preflight.mjs';
 import { limited } from './capacity.mjs';
 import { connectionNotice } from './account-health.mjs';
@@ -99,7 +100,7 @@ function filesFrom(input) {
 }
 // Keep legacy keys for the original profile. Each profile owns its own
 // in-memory jobs, sessions, notifications and persistence closures.
-function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp) {
+function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp, bridge) {
   const index = historyIndex(db, prefix);
   const backups = chatBackups(data, prefix);
   const write = db.prepare('INSERT OR REPLACE INTO records VALUES (?,?)');
@@ -169,8 +170,16 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
   }
   const busyMessage =
     'Another build is using this folder. Wait for the build and review to finish, then send again.';
+  function mac(project, op, args, signal, progress) {
+    must(bridge && isMac(project?.root), 'Mac companion is not paired.');
+    return bridge.call(project, op, args, signal, progress);
+  }
   function availableTools(project, mode, id, current) {
-    const tools = catalog(project, connections, mode, id);
+    const remote = isMac(project?.root);
+    const cad = remote && bridge?.info().shares.some(s=>s.root===project.root && s.freecad)
+      ? [{ id:'mac-freecad', name:'macFreeCAD', tools:bridge.info().tools }] : [];
+    const tools = catalog(project, [...connections, ...cad], mode, id)
+      .filter(tool => !remote || tool.name !== 'files.write');
     if (!current.blind && !current.independent && !connections.some(c => c.name === 'memory'))
       tools.push({
         name: 'memory.search',
@@ -242,13 +251,13 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     );
     return { prompt, history, key, resume, persistent: mayResume ? r.id + '-' + id : undefined };
   }
-  function prepareFiles(r, b) {
+  function prepareFiles(r, b, remoteRefs) {
     const files = filesFrom((b.files || []).filter((f) => !f.ref));
     const refs = b.independent
       ? r.messages
           .find((m) => m.id === b.independent)
           ?.files?.filter((f) => f.ref && b.files?.some((x) => x.ref && x.name === f.name)) || []
-      : referenced(
+      : remoteRefs ?? referenced(
           projectOf(r),
           b.text || '',
           /#/.test(b.text) ? activeDraft(r, projectOf(r), { blind: b.blind }, get)?.batch : undefined,
@@ -289,6 +298,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     return { through, text: extractSummary(old), automatic: true };
   }
   const publicState = () => ({
+    companion: bridge?.info(),
     rehearsal: process.env.MEETUP_REHEARSAL === '1',
     settings,
     projects,
@@ -375,16 +385,24 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         }
         if (current.access !== 'discuss') {
           const frozen = role === 'reviewer' && reviewFiles;
-          workspace = frozen
-            ? copyProject(project, undefined, reviewFiles)
-            : copyProject(project, draft?.batch);
-          current.sourceId = snapshotId(workspace.initial);
+          if (isMac(project.root)) {
+            m.execution = 'Mac';
+            workspace = await mac(project, 'prepare', { batch:draft?.batch }, ctl.signal);
+            current.sourceId = workspace.snapshot;
+            if (frozen && reviewFiles !== current.sourceId)
+              throw Error('Mac files changed since implementation. Request a fresh review.');
+          } else {
+            workspace = frozen
+              ? copyProject(project, undefined, reviewFiles)
+              : copyProject(project, draft?.batch);
+            current.sourceId = snapshotId(workspace.initial);
+          }
           if (frozen) {
             current.reviewSnapshot = m.snapshot = current.sourceId;
             if (replies[0].patch.check && replies[0].patch.check.snapshot !== m.snapshot)
               throw Error('Review snapshot differs from checked files.');
             current.files = current.files.map((f) =>
-              f.ref && reviewFiles.has(f.name) ? { ...f, text: reviewFiles.get(f.name) } : f,
+              f.ref && reviewFiles instanceof Map && reviewFiles.has(f.name) ? { ...f, text: reviewFiles.get(f.name) } : f,
             );
           }
         }
@@ -430,7 +448,19 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         m.model = selectedModel(m.by, choices) || 'CLI default';
         m.effort = choices.effort[m.by];
         let tick = 0;
-        const result = await infer(
+        let remoteResult;
+        let result;
+        if (m.execution === 'Mac') {
+          activity('Running on paired Mac');
+          remoteResult = await mac(project, 'turn', {
+            batch: draft?.batch, snapshot: current.sourceId, by: m.by, prompt, images, mode: current.access,
+            model: selectedModel(m.by, choices), effort: m.effort,
+          }, ctl.signal, (text, line) => {
+            if (line) activity(line);
+            if (typeof text === 'string') { m.text = text; notify(); }
+          });
+          result = remoteResult.result;
+        } else result = await infer(
           m.by,
           prompt,
           choices,
@@ -457,7 +487,8 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
           });
         }
         if (current.access === 'build') {
-          let batch = { ...workspace.changes(), project: r.project };
+          if (remoteResult) must(!current.autoApply && !project.autoCheck, 'Review Mac changes manually.');
+          let batch = remoteResult?.patch ?? { ...workspace.changes(), project: r.project };
           if (batch.changes.length) {
             // Several independent revisions may branch from the same draft.
             // Keep the parent link separate from the sequence number.
@@ -475,8 +506,8 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
                 revision,
                 previous: draft?.message.id,
                 parentRevision: draft ? draft.message.patch.revision ?? 1 : undefined,
-                baseSnapshot: snapshotId(workspace.base),
-                sourceSnapshot: snapshotId(proposedFiles(workspace.base, batch)),
+                baseSnapshot: remoteResult?.baseSnapshot ?? snapshotId(workspace.base),
+                sourceSnapshot: remoteResult?.sourceSnapshot ?? snapshotId(proposedFiles(workspace.base, batch)),
               };
               persist(r);
             };
@@ -535,7 +566,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
               }
             }
             ctl.signal.throwIfAborted();
-            if (team && clean) reviewFiles = proposedFiles(workspace.base, batch);
+            if (team && clean) reviewFiles = remoteResult?.sourceSnapshot ?? proposedFiles(workspace.base, batch);
             if (current.autoApply && single && clean && verified) {
               m.patch.state = 'applying';
               activity('Saved checkpoint for ' + m.patch.files.join(', '));
@@ -598,7 +629,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         m.status = ctl.signal.aborted ? 'stopped' : 'failed';
         m.error = e.message;
       } finally {
-        workspace?.clean();
+        workspace?.clean?.();
         signalGroup.delete(m.id);
         persist(r);
       }
@@ -632,7 +663,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     } else await Promise.all(replies.map((m) => speak(m, past)));
     activeControllers.delete(r.id);
   }
-  function send(r, b) {
+  function send(r, b, remoteRefs) {
     if (b.requestId !== undefined) {
       must(typeof b.requestId === 'string' && /^[0-9a-f-]{36}$/.test(b.requestId), 'Invalid request ID.');
       const original = r.messages.find(m => m.by === 'user' && m.requestId === b.requestId);
@@ -645,7 +676,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       effort: { ...settings.effort, ...b.once?.effort },
     };
     const text = String(b.text || '').trim(),
-      files = prepareFiles(r, b);
+      files = prepareFiles(r, b, remoteRefs);
     const previous = earlier(r, b);
     // Older open tabs label untagged drafts as notes. Keep that promise until reload.
     const order = route(
@@ -664,6 +695,10 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     const { access, automatic } = choice;
     const autoApply = choice.autoApply && (!r.draftId || !!b.blind);
     const interpret = needsInterpretation(b, choice, project, order);
+    if (isMac(project?.root) && order.length && (interpret || access !== 'discuss')) {
+      must(bridge?.info().online, 'Mac offline. Reconnect it before sending a workspace request.');
+      must(!b.delegation, 'Delegation is disabled on the Mac companion.');
+    }
     if (b.preview)
       must(
         b.preview.access === access &&
@@ -747,6 +782,11 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
   async function api(action, b) {
     const r = rooms.find((x) => x.id === b.room);
     if (action === 'state') return publicState();
+    if (action === 'revokeMac') {
+      must(bridge && b.confirm === true && !jobs.size, 'Only the owner can unpair an idle Mac.');
+      bridge.revoke();
+      return {};
+    }
     if (action === 'status') return status();
     if (action === 'providerHealth') {
       const report = await status();
@@ -794,7 +834,13 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       );
       must(p.title?.trim(), 'Give your project a name.');
       const selectedFolder = p.root?.trim() || '';
-      p.root = folder(selectedFolder);
+      if (isMac(selectedFolder)) {
+        const share = bridge?.info().shares.find(s => s.root === selectedFolder);
+        must(share && bridge.info().online, 'Choose an online Mac folder.');
+        must(p.permission === 'read' || (share.write && p.permission === 'review'),
+          'Mac projects require read-only or reviewed access.');
+        p.root = selectedFolder;
+      } else p.root = folder(selectedFolder);
       const existing = projects.find((x) => x.id === p.id);
       must(existing?.workspaceKey === p.workspaceKey, 'Project permissions changed. Reopen the project.');
       if (p.permission !== undefined) {
@@ -846,7 +892,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       } else Object.assign(c, { command, args, token, url });
       must(
         typeof c.name === 'string' && /^[a-z][\w-]{0,32}$/i.test(c.name) &&
-          c.name !== 'files' && c.name !== 'memory' &&
+          c.name !== 'files' && c.name !== 'memory' && c.name !== 'macFreeCAD' &&
           !connections.some((x) => x.name === c.name),
         'Use a unique name without spaces.',
       );
@@ -936,7 +982,16 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       persist(r);
       return {};
     }
-    if (action === 'send') return send(r, b);
+    let remoteRefs;
+    if (['send','context'].includes(action) && isMac(projectOf(r)?.root) && !b.independent) {
+      const project = projectOf(r);
+      const key = project.workspaceKey, cursor = r.messages.at(-1), draft = r.draftId;
+      remoteRefs = /(?:^|\s)#[\w-]/.test(b.text || '') ?
+        await mac(project, 'refs', {text:b.text, batch:activeDraft(r,project,{blind:b.blind},get)?.batch}) : [];
+      must(projectOf(r) === project && project.workspaceKey === key && cursor === r.messages.at(-1) &&
+        draft === r.draftId, 'The conversation changed while reading Mac files. Please resend.');
+    }
+    if (action === 'send') return send(r, b, remoteRefs);
     if (action === 'patch' && b.confirm && projectOf(r)?.root) must(canWrite(projectOf(r).root), busyMessage);
     if (action === 'stop') {
       for (const [id, ctl] of activeControllers.get(r.id) || []) if (!b.id || id === b.id) ctl.abort();
@@ -950,7 +1005,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         targets,
         mode: b.mode,
         text: (b.text || '').trim(),
-        files: prepareFiles(r, b),
+        files: prepareFiles(r, b, remoteRefs),
         ...workspaceMode(b, past, projectOf(r), targets),
         delegation: b.delegation,
         blind: b.blind,
@@ -976,6 +1031,9 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         targets.length
           ? await taskChoices(targets[0], modelTask(current.access, current.text, current.role), options, discover)
           : options,
+        isMac(projectOf(r)?.root) && current.access !== 'discuss'
+          ? (await mac(projectOf(r), 'prepare', {batch:activeDraft(r,projectOf(r),current,get)?.batch})).paths
+          : undefined,
       );
       return {
         targets,
@@ -1018,7 +1076,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         return {};
       }
       must(
-        catalog(p, connections, m.access || r.messages.find((x) => x.id === m.parent)?.access, m.by).some(
+        availableTools(p, m.access || r.messages.find((x) => x.id === m.parent)?.access, m.by, {}).some(
           (x) => x.name === req.tool,
         ),
         'Tool is disabled for this project.',
@@ -1031,7 +1089,11 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       notify();
       try {
         let result;
-        if (req.tool.startsWith('files.')) {
+        if (isMac(p?.root) && req.tool.startsWith('macFreeCAD.')) {
+          result = await mac(p, 'cad', { name:req.tool.split('.')[1], input:req.args });
+        } else if (isMac(p?.root) && req.tool.startsWith('files.')) {
+          result = await mac(p, 'read', req);
+        } else if (req.tool.startsWith('files.')) {
           let old = null;
           if (req.tool === 'files.write') {
             if (fs.existsSync(join(p.root, req.args.path)))
@@ -1064,6 +1126,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     const result = await actions(action, b, r, {
       rooms,
       project: projectOf(r),
+      remote: isMac(projectOf(r)?.root) ? (op,args,signal)=>mac(projectOf(r),op,args,signal) : null,
       settings,
       save,
       get,
@@ -1123,7 +1186,11 @@ export function start(port = 4317, infer = run, discover = providerModels, readM
   const origin = access?.origin || local;
   // All profiles share local files, including projects with different IDs.
   const writers = new Map();
-  const profiles = new Map([['default', openProfile(db, origin, infer, discover, writers, '', undefined, readMcp)]]);
+  const profiles = new Map();
+  const bridge = access && loadBridge(data, () => {
+    for (const w of profiles.get('default')?.watchers ?? []) w.write('data: update\n\n');
+  });
+  profiles.set('default', openProfile(db, origin, infer, discover, writers, '', undefined, readMcp, bridge));
   for (const { id } of db.prepare("SELECT id FROM records WHERE id GLOB 'profile/*/settings'").all()) {
     const key = id.split('/')[1];
     if (/^[a-f0-9-]{36}$/.test(key))
@@ -1259,6 +1326,24 @@ export function start(port = 4317, infer = run, discover = providerModels, readM
         res.end(JSON.stringify({ error: 'Blocked cross-origin request or invalid access.' }));
         return;
       }
+      if (req.method === 'POST' && u.pathname === '/companion/v1') {
+        if (!bridge?.accepts(req.headers['x-meetup-device'])) {
+          res.writeHead(403);
+          res.end();
+          return;
+        }
+        const chunks = [];
+        let size = 0;
+        for await (const chunk of req) {
+          size += chunk.length;
+          must(size <= 5000000, 'Companion result too large.');
+          chunks.push(chunk);
+        }
+        const result = await bridge.exchange(JSON.parse(Buffer.concat(chunks)), res);
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify(result));
+        return;
+      }
       if (req.method === 'GET' && u.pathname === '/oauth') {
         const state = u.searchParams.get('state');
         const owner = (access ? [profile(req.headers['x-meetup-profile'])] : Array.from(profiles.values())).find((p) => p.ownsNonce(state));
@@ -1318,6 +1403,7 @@ export function start(port = 4317, infer = run, discover = providerModels, readM
   server.on('close', () => db.close());
   server.listen(port, '127.0.0.1');
   server.stop = () => {
+    bridge?.stop();
     for (const { activeControllers, watchers } of profiles.values()) {
       for (const group of activeControllers.values()) for (const ctl of group.values()) ctl.abort();
       for (const w of watchers) w.end();

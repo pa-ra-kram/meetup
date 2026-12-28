@@ -15,7 +15,7 @@ export async function actions(
   action,
   b,
   r,
-  { rooms, project, settings, save, get, persist, jobs, infer, controllers, notify, projects },
+  { rooms, project, settings, save, get, persist, jobs, infer, controllers, notify, projects, remote },
 ) {
   function check(ok, error = 'Invalid selection.') {
     if (!ok) throw Error(error);
@@ -30,14 +30,15 @@ export async function actions(
     if (!project?.root && action === 'paths') return [];
     const draft = activeDraft(r, project, { blind: b.blind, independent: b.independent }, get);
     const proposed = draft?.message.patch.files || [];
+    const localFiles = remote && await remote('inventory');
     if (action === 'inventory')
-      return { files: [...new Set([...workspacePaths(project), ...proposed])].sort() };
-    const paths = [...indexFiles(folder(project.root)), ...proposed].filter((s) => /^[\w./-]+$/.test(s));
+      return { files: [...new Set([...(localFiles || workspacePaths(project)), ...proposed])].sort() };
+    const paths = [...(localFiles || indexFiles(folder(project.root))), ...proposed].filter((s) => /^[\w./-]+$/.test(s));
     return [
       ...new Set(paths.flatMap((p) => (p.includes('/') ? [p.slice(0, p.lastIndexOf('/') + 1), p] : [p]))),
     ].sort();
   }
-  if (action === 'gitReview') return gitReview(project);
+  if (action === 'gitReview') return remote ? remote('gitReview') : gitReview(project);
   check(!jobs.has(r.id), 'Wait for the current turn to finish.');
   async function busy(fn) {
     const controller = new AbortController();
@@ -248,7 +249,8 @@ export async function actions(
       // skip the workspace scan so a moved or oversized project can't block viewing the diff.
       if (!active) return { diff, reverse };
       const report = message.patch.check;
-      const { conflict, stale, drifted, snapshot } = draftStatus(project, batch, report, reverse);
+      const { conflict, stale, drifted, snapshot } = remote
+        ? await remote('status', {batch, report, reverse}) : draftStatus(project, batch, report, reverse);
       const needsCheck = !reverse && !!project.autoCheck && !conflict && stale;
       return {
         diff, reverse, needsCheck, conflict, drifted: !reverse && drifted,
@@ -258,7 +260,10 @@ export async function actions(
     }
     check(active, 'This proposal is no longer active.');
     check(b.reverse === reverse, 'Review the current diff first.');
-    applyPatch(project, batch, reverse, message.patch.check);
+    if (remote) {
+      check(project.write, 'Mac folder is read only.');
+      await busy(() => remote('apply', {batch, reverse}));
+    } else applyPatch(project, batch, reverse, message.patch.check);
     if (r.draftId === message.id) delete r.draftId;
     message.patch.state = reverse ? 'undone' : 'applied';
     note('tool', (reverse ? 'Reverted ' : 'Applied ') + message.patch.files.join(', '));
@@ -275,7 +280,9 @@ export async function actions(
         'Select a pending or applied patch for this project.',
       );
     return busy(async (signal) => {
-      const result = await runCheck(project, batch, b.command, signal, message?.patch?.state === 'applied');
+      const applied = message?.patch?.state === 'applied';
+      const result = remote ? await remote('check', {batch, command:b.command, applied}, signal)
+        : await runCheck(project, batch, b.command, signal, applied);
       const { text, ...checkResult } = result;
       const report = {
         ...checkResult,

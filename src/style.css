@@ -1630,3 +1630,10 @@ article.historyMatch { outline: 2px solid var(--accent); outline-offset: 3px; bo
 .account [role='alert'] { color: #a33524; }
 .account [role='status'] { color: var(--accent); }
 .fields .account input { font-size: 16px; }
+
+.macDevice { padding: 16px; border: 1px solid var(--line); border-radius: 12px; }
+.macDevice .pair { justify-content: space-between; gap: 12px; }
+.macDevice p { margin-top: 6px; overflow-wrap: anywhere; }
+.macDevice .quiet { margin: 12px 0 0 -10px; }
+.macHere { color: var(--accent); font-weight: 600; }
+.macAway { color: #984314; font-weight: 600; }
