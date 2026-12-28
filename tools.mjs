@@ -1,3 +1,4 @@
+import { linkedSettings, filterTools } from './mcp-import.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
@@ -85,6 +86,16 @@ export function fileAction(project, req, commit) {
   return 'Wrote ' + rel;
 }
 
+// Hints guide discovery only. Every call still needs explicit approval.
+function planRead(tool) {
+  const hints = tool.annotations;
+  if (hints?.destructiveHint === true) return false;
+  if (hints?.readOnlyHint !== undefined) return hints.readOnlyHint === true;
+  // Previously saved Notion catalogs may lack annotations. Match exact tool IDs
+  // independently of the local alias chosen when linking the server.
+  return tool.name === 'notion-search' || tool.name === 'notion-fetch';
+}
+
 export function catalog(project, connections, mode = 'discuss', participant) {
   const out = [];
   if (project?.root) {
@@ -101,41 +112,49 @@ export function catalog(project, connections, mode = 'discuss', participant) {
   for (const c of connections.filter((c) => project?.connections?.includes(c.id))) {
     if (
       project.write &&
-      mode !== 'plan' &&
       (!project.mcpParticipants || project.mcpParticipants.includes(participant))
-    )
-      for (const t of c.tools)
+    ) {
+      for (const t of c.tools) {
+        if (mode === 'plan' && !planRead(t)) continue;
         out.push({
           name: c.name + '.' + t.name,
           description: t.description?.slice(0, 320),
           inputSchema: t.inputSchema,
         });
+      }
+    }
   }
   return out;
 }
 
 export async function mcp(c, origin, save, params = {}) {
+  const settings = c.link ? await linkedSettings(c.link, params.readMcp) : c;
   let url;
   const client = new Client({ name: 'Meetup', version: '0.1.0' });
   let transport;
-  if (c.command) {
-    if (!path.isAbsolute(c.command) || !Array.isArray(c.args) || !c.args.every((a) => typeof a === 'string'))
+  if (settings.command) {
+    if (!path.isAbsolute(settings.command) || !Array.isArray(settings.args) || !settings.args.every((a) => typeof a === 'string'))
       throw Error('Use an absolute executable and a JSON argument list.');
     transport = new StdioClientTransport({
-      command: c.command,
-      args: c.args,
-      env: baseEnv(),
-      cwd: path.join(data, 'work'),
+      command: settings.command,
+      args: settings.args,
+      env: { ...baseEnv(), ...settings.env },
+      cwd: settings.cwd || path.join(data, 'work'),
       stderr: 'ignore',
     });
   } else {
-    const address = new URL(c.url);
+    const address = new URL(settings.url);
     if (
       address.protocol !== 'https:' &&
       !(address.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(address.hostname))
     )
       throw Error('Use HTTPS or a local HTTP endpoint.');
     const redirect = origin + '/oauth';
+    if (c.registration && (c.callback || 'http://127.0.0.1:4317/oauth') !== redirect) {
+      if (!params.reconnect) throw Error('Address changed. Reconnect in Connections.');
+      for (const key of ['registration', 'tokens', 'tokenExpires', 'nonce', 'expires', 'verifier'])
+        delete c[key];
+    }
     const authProvider = {
       redirectUrl: redirect,
       clientMetadata: {
@@ -153,12 +172,14 @@ export async function mcp(c, origin, save, params = {}) {
       },
       clientInformation: () => c.registration,
       saveClientInformation(v) {
+        c.callback = redirect;
         c.registration = v;
         save();
       },
       tokens: () => c.tokens,
       saveTokens(v) {
         c.tokens = v;
+        c.tokenExpires = Number.isFinite(v.expires_in) ? Date.now() + v.expires_in * 1000 : null;
         save();
       },
       redirectToAuthorization(v) {
@@ -171,14 +192,23 @@ export async function mcp(c, origin, save, params = {}) {
       },
       codeVerifier: () => c.verifier,
       invalidateCredentials(scope) {
-        if (scope === 'all' || scope === 'tokens') delete c.tokens;
+        if (scope === 'all' || scope === 'tokens') {
+          delete c.tokens;
+          delete c.tokenExpires;
+        }
         if (scope === 'all' || scope === 'client') delete c.registration;
         save();
       },
     };
     transport = new StreamableHTTPClientTransport(
       address,
-      c.token ? { requestInit: { headers: { Authorization: 'Bearer ' + c.token } } } : { authProvider },
+      {
+        requestInit: {
+          headers: c.token ? { Authorization: 'Bearer ' + c.token } : settings.headers || {},
+          ...(c.link ? { redirect: 'error' } : {}),
+        },
+        ...(!c.token && !settings.headers?.authorization ? { authProvider } : {}),
+      },
     );
   }
   try {
@@ -201,9 +231,9 @@ export async function mcp(c, origin, save, params = {}) {
       tools.push(...r.tools);
       cursor = r.nextCursor;
     } while (cursor && tools.length < 300);
-    c.tools = tools;
+    c.tools = filterTools(tools, settings);
     save();
-    return { count: tools.length };
+    return { count: c.tools.length };
   } catch (e) {
     if (url) return { url };
     throw Error(

@@ -1,7 +1,9 @@
+import { UpdateShortcut } from './UpdateShortcut';
+import { chatRows, checkSummary, hasDrafts, waitForRelease, safeToReload, profileOnReload } from '../presentation.mjs';
+import { Backups, SearchResults } from './History';
 import React, { useRef, useState, useEffect, useLayoutEffect } from 'react';
 import { createRoot } from 'react-dom/client';
-import Markdown from 'react-markdown';
-import gfm from 'remark-gfm';
+import { Transcript, Markup } from './Transcript';
 import {
   Plus,
   Paperclip,
@@ -54,6 +56,7 @@ import {
 } from '../core.mjs';
 import { ModelRow, type Catalog, type Choices } from './Models';
 import { ProfilePicker } from './Profiles';
+import { modelTask } from '../model-policy.mjs';
 import { composerMode, workspaceMode, needsInterpretation } from '../intent.mjs';
 import './style.css';
 
@@ -73,6 +76,7 @@ type Room = {
   busy?: boolean;
   messages: Obj[];
   count?: number;
+  preview?: string;
   estimated?: number;
   continueLast?: boolean;
   autoCompact?: boolean;
@@ -84,6 +88,18 @@ type Room = {
   decisions?: Obj[];
 };
 type State = { installRoot?: string; settings: Obj; projects: Obj[]; rooms: Room[]; connections: Obj[] };
+function ProposalVersion({ patch }: { patch: Obj }) {
+  if (!patch.proposalId) return null;
+  return (
+    <small title={patch.proposalId}>
+      Proposal {patch.proposalId.slice(0, 8)} / Revision {patch.revision}
+      {patch.parentRevision && ' from revision ' + patch.parentRevision}
+      {' / Base '}{patch.baseSnapshot.slice(0, 8)}
+      {' / Draft '}{patch.sourceSnapshot.slice(0, 8)}
+    </small>
+  );
+}
+
 const labels: Record<string, string> = people;
 const clientNames: Record<string, string> = {
   chatgpt: 'Codex CLI',
@@ -94,10 +110,13 @@ const providers = ['chatgpt', 'gemini', 'claude'];
 const time = (at: number) => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 async function post(action: string, payload: Obj = {}, profileId = 'default') {
   const res = await fetch('/api/' + action, {
-    method: 'POST',
+    method: 'POST', redirect: 'manual',
     headers: { 'Content-Type': 'application/json', 'X-Meetup': '1', 'X-Meetup-Profile': profileId },
     body: JSON.stringify(payload),
   });
+  if (res.redirected || [401, 403].includes(res.status) ||
+      !res.headers.get('content-type')?.includes('application/json'))
+    throw Error('Meetup access unavailable. Check your network or sign in again in another tab.');
   const data = await res.json();
   if (!res.ok) throw Error(data.error);
   return data;
@@ -165,26 +184,6 @@ const IconButton = ({
     {children}
   </button>
 );
-function Markup({ text }: { text: string }) {
-  return (
-    <Markdown
-      remarkPlugins={[gfm]}
-      components={{
-        a: ({ href, children }) =>
-          /^https?:\/\//.test(href || '') ? (
-            <a href={href} target="_blank" rel="noreferrer">
-              {children}
-            </a>
-          ) : (
-            <span>{children}</span>
-          ),
-        img: ({ alt }) => <em>{alt || 'Image'}</em>,
-      }}
-    >
-      {text}
-    </Markdown>
-  );
-}
 const extraction =
   'Prepare a profile of me from your available memories, instructions and conversation history. Include my background, experience, projects, preferences, corrections and working practices. Separate confirmed facts from assumptions, flag stale or conflicting information, omit secrets and sensitive client information, and never fill in missing facts.';
 function readAttachment(file: File): Promise<Obj> {
@@ -204,7 +203,12 @@ function readAttachment(file: File): Promise<Obj> {
   return file.text().then((text) => ({ ...info, text }));
 }
 function Meetup() {
-  const [id, choose] = useState('');
+  // History state belongs to this tab's entry. Fresh visits still show the picker.
+  const [id, setId] = useState<string>(() => location.protocol === 'https:' ? 'default' : profileOnReload(history.state));
+  function choose(next: string) {
+    history.replaceState({ ...history.state, meetupProfile: next === 'default' ? next : '' }, '');
+    setId(next);
+  }
   return id ? (
     <App key={id} profileId={id} switchProfile={() => choose('')} />
   ) : (
@@ -217,6 +221,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
   const chatKey = profileId === 'default' ? 'meetupChat' : 'meetupChat:' + profileId;
 
   const [checking, setChecking] = useState('');
+  const [updateStep, setUpdateStep] = useState('');
   const [outdated, setOutdated] = useState(false);
   const initialRelease = useRef<string | undefined>(undefined);
   const [catalog, setCatalog] = useState<Catalog>({});
@@ -245,7 +250,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     [active, A] = useState(localStorage.getItem(chatKey) || ''),
     [collapsed, C] = useState(innerWidth < 780),
     [query, Q] = useState(''),
-    [matches, M] = useState<string[]>([]),
+    [jump, setJump] = useState<Obj>(),
     [archive, AR] = useState(false),
     [expanded, E] = useState<string[]>([]);
   const [note, N] = useState(false),
@@ -299,6 +304,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
       K(true);
       api('version')
         .then(({ release }) => {
+          if (!release) return;
           initialRelease.current ??= release;
           setOutdated(initialRelease.current !== release);
         })
@@ -312,18 +318,14 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
       stream.close();
     };
   }, [active]);
-  useEffect(() => {
-    let alive = true;
-    if (query.trim())
-      api('search', { q: query.trim() })
-        .then((ids) => {
-          if (alive) M(ids);
-        })
-        .catch(fail);
-    return () => {
-      alive = false;
-    };
-  }, [query, state?.rooms.length]);
+  useLayoutEffect(() => {
+    if (!jump || jump.room !== active || room?.id !== active) return;
+    const el = document.getElementById('message-' + jump.message);
+    if (el) {
+      follow.current = false;
+      el.scrollIntoView({ block: 'center' });
+    } else toast('Message changed. Search again.');
+  }, [jump, room?.id, active]);
   useEffect(() => {
     const onkey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -346,7 +348,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
   }, [room]);
   useLayoutEffect(() => {
     const el = input.current;
-    if (el) {
+    if (el && !CSS.supports('field-sizing', 'content')) {
       el.style.height = '0px';
       el.style.height = Math.min(180, Math.max(48, el.scrollHeight)) + 'px';
     }
@@ -376,8 +378,16 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     H(false);
   }
   const drafts = useRef<Record<string, Obj>>({});
+  const unsent = hasDrafts(active, { draft, files, edit, quote, review, independent, once }, drafts.current);
+  const reloadSafe = useRef(false);
+  const updateRoom = useRef('');
+  useLayoutEffect(() => {
+    reloadSafe.current = safeToReload(unsent, sending, modal, form.room, active, updateRoom.current);
+    return () => { reloadSafe.current = false; };
+  });
   function select(id: string) {
     if (sending) return;
+    setJump(undefined);
     if (id !== active) {
       drafts.current[active] = {
         draft,
@@ -437,9 +447,12 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
       if (project) E([...expanded, project]);
     });
   }
+  const patches = React.useMemo(() => room?.messages.filter(m => m.patch).reverse() || [], [room]);
+  const lastUser = React.useMemo(() => room?.messages.findLast(m => m.by === 'user'), [room]);
   if (!state || !room || active !== room.id)
     return <div className="loader">{error || 'Opening Meetup...'}</div>;
   const { settings, projects, rooms, connections } = state;
+  const developer = settings.developerMode === true;
   const cur = room,
     project = projects.find((p) => p.id === cur.project);
   const before =
@@ -542,6 +555,11 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     targets,
   );
   if (cur.draftId && !blind) preview.autoApply = false;
+  const recipient = targets[0];
+  const modelLabel = (once?.models?.[recipient] ?? settings.models[recipient]) ||
+    ((once?.effort?.[recipient] ?? settings.effort[recipient])
+      ? 'Provider default'
+      : routing ? 'Auto by task' : 'Auto / ' + modelTask(preview.access, draft));
   const native = targets.length > 0 && (routing || preview.access !== 'discuss');
   const team = targets.length > 1 && project?.write && (routing || preview.access === 'build');
   const workflow =
@@ -608,9 +626,15 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
         temporary: !!once,
       });
       void loadModels();
+      J({});
+      void api('status').then(J).catch(e => {
+        J(Object.fromEntries(providers.map(id => [id, 'Unable to check account.'])));
+        fail(e);
+      });
     } else if (key === 'Instructions') open(key, { rules: settings.rules });
     else
       open(key, {
+        developerMode: developer,
         profile: settings.profile,
         memory: settings.memory,
         imports: settings.imports,
@@ -619,7 +643,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
   };
   const book = (m: Obj) =>
     open('Remember', { memory: (settings.memory ? settings.memory + '\n\n' : '') + m.text });
-  const list = rooms.filter((x) => !!x.archived === archive && (!query || matches.includes(x.id)));
+  const list = rooms.filter((x) => !!x.archived === archive);
   function chatRow(r: Room) {
     return (
       <button
@@ -635,7 +659,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
   }
   function tools(m: Obj) {
     act(async () => {
-      const preview = m.request.tool === 'files.write' ? await api('tool', { room: active, id: m.id }) : {};
+      const preview = (m.historyRequest || m.request.tool === 'files.write') ? await api('tool', { room: active, id: m.id }) : {};
       open('Review action', { ...m, ...preview });
     });
   }
@@ -675,22 +699,69 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     }
     open('Task', { ...task, status: suggestion.status, detail: suggestion.detail, suggested: true });
   }
+  const feedbackBlocked = !!(draft || files.length || edit || quote || independent || review);
   const visible = cur.messages;
-  const patches = visible.filter((m) => m.patch).reverse();
-  const shared = visible.find((m) => m.id === cur.draftId);
+  const shared = patches.find((m) => m.id === cur.draftId);
   const pending = patches.filter((m) => m.patch.state === 'pending');
-  function patchControls(m: Obj) {
+  const installed = profileId === 'default' && state.installRoot &&
+    project?.root === state.installRoot && project?.permission === 'trusted';
+  const applied = patches.find(m => m.patch.state === 'applied');
+  function installUpdate(update: Obj, proposal?: string) {
+    act(async () => {
+      updateRoom.current = active;
+      let appliedHere = false;
+      try {
+        if (proposal) {
+          await action('patch', { id: proposal, confirm: true, reverse: false });
+          appliedHere = true;
+          close();
+        }
+        setUpdateStep('Verifying checkout...');
+        const { release } = await action('deployLocal', {
+          workspaceKey: project?.workspaceKey,
+          revision: update.revision,
+          confirm: true,
+        });
+        setUpdateStep('Checking restart...');
+        await waitForRelease(() => api('version'), release, update.current,
+          () => new Promise<void>(resolve => window.setTimeout(resolve, 1000)));
+        if (reloadSafe.current) location.reload();
+        else setOutdated(true);
+      } catch (e) {
+        if (appliedHere) throw Error('Changes applied. Update incomplete. ' + (e as Error).message);
+        throw e;
+      } finally {
+        setUpdateStep('');
+      }
+    });
+  }
+  function openChanges() {
+    act(async () => {
+      const entries = await Promise.all(pending.map(async (m) => {
+        try {
+          return [m.id, await action('patch', { id: m.id, statusOnly: true })];
+        } catch {
+          return [m.id, { unavailable: true }];
+        }
+      }));
+      const update = installed && !cur.draftId
+        ? await action('deployPreview').catch((e: Error) => ({ error: e.message }))
+        : null;
+      open('Changes', { statuses: Object.fromEntries(entries), update, room: active });
+    });
+  }
+  function patchControls(m: Obj, show: 'all' | 'primary' | 'more' = 'all') {
     const openChange = ['pending', 'applied'].includes(m.patch.state);
     return (
       <div className="pills">
-        {openChange ? (
+        {show !== 'more' && (openChange ? (
           <button disabled={cur.busy} onClick={() => inspectChanges(m.id)}>
             {m.patch.state === 'pending' ? 'Review changes' : 'Review undo'} ({m.patch.files.length})
           </button>
         ) : (
           <span className="flag">{m.patch.state}</span>
-        )}
-        {!openChange && (
+        ))}
+        {show !== 'primary' && !openChange && (
           <button
             onClick={() =>
               act(async () =>
@@ -701,7 +772,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
             View saved diff
           </button>
         )}
-        {m.patch.state === 'pending' && (
+        {show !== 'primary' && m.patch.state === 'pending' && (
           <>
             <button
               disabled={cur.busy}
@@ -714,7 +785,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
             </button>
           </>
         )}
-        <button
+        {show !== 'primary' && <button
           onClick={() => {
             close();
             setReview(m.id);
@@ -723,19 +794,15 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
           }}
         >
           Attach diff for review
-        </button>
-        {openChange && (
+        </button>}
+        {show !== 'primary' && openChange && (
           <button
             disabled={!!cur.busy}
             onClick={() =>
               open('Run checks', { id: m.id, applied: m.patch.state === 'applied', command: 'verify' })
             }
           >
-            {m.patch.check
-              ? m.patch.check.ok
-                ? 'Last check passed / Run again'
-                : 'Check failed / Run again'
-              : 'Run checks'}
+            {m.patch.check?.ok === false ? 'Check failed / Run again' : 'Run checks'}
           </button>
         )}
       </div>
@@ -758,7 +825,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
         </button>
         <div className="search">
           <Search />
-          <input id="search" value={query} onChange={(e) => Q(e.target.value)} placeholder="Search chats" />
+          <input id="search" value={query} onChange={(e) => Q(e.target.value)} maxLength={200} placeholder="Search chats and messages" />
           {query ? (
             <IconButton title="Clear" click={() => Q('')}>
               <X />
@@ -768,7 +835,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
           )}
         </div>
         <div className="nav">
-          {!query && !archive && (
+          {!query.trim() && !archive && (
             <>
               <div className="cap">
                 Projects
@@ -809,24 +876,30 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
               ))}
             </>
           )}
+          {query.trim() ? <SearchResults api={api} query={query} projects={projects} author={author}
+            version={rooms.map(r => [r.id,r.count,r.title,r.archived,r.project,r.busy,r.preview].join('/')).join('|')}
+            jump={hit => {
+              if (sending) return;
+              select(hit.room);
+              if (hit.message) setJump({ ...hit });
+            }} /> : <>
           <div className="cap">
-            {query ? 'Results' : archive ? 'Archived' : 'Recent chats'}
+            {archive ? 'Archived' : 'Recent chats'}
             <IconButton title={archive ? 'Show recent' : 'Archived chats'} click={() => AR(!archive)}>
               <Archive />
             </IconButton>
           </div>
           {list.map(chatRow)}
           {!list.length && <p className="empty">No chats here yet.</p>}
+          </>}
         </div>
         <div className="foot">
-          <button
+          {location.protocol !== 'https:' && <button
             className="row"
             disabled={sending || working}
             onClick={() => {
-              const unsent = (d: Obj) => d.draft || d.files?.length || d.edit || d.quote || d.review;
               if (
-                (unsent({ draft, files, edit, quote, review }) ||
-                  Object.entries(drafts.current).some(([id, d]) => id !== active && unsent(d))) &&
+                unsent &&
                 !window.confirm('Switching profiles discards unsent drafts in this tab. Continue?')
               )
                 return;
@@ -835,7 +908,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
           >
             <UsersRound />
             Switch profile
-          </button>
+          </button>}
           <button className="row" onClick={() => settingsForm('Profile & memory')}>
             <Brain />
             Profile & memory
@@ -848,11 +921,12 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
             <Plug />
             Connections
           </button>
+          <button className="row" onClick={() => open('Chat backups')}><Archive />Chat backups</button>
           <button className="userBar" onClick={() => settingsForm('Profile & memory')}>
             <Avatar id="user" name={settings.name} />
             <span>
               {settings.name || 'You'}
-              <small>{connected ? 'Local workspace' : 'Reconnecting...'}</small>
+              <small>{connected ? (location.protocol === 'https:' ? 'Server workspace' : 'Local workspace') : 'Reconnecting...'}</small>
             </span>
             <Settings2 />
           </button>
@@ -879,7 +953,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
           </div>
           <div className="grow" />
           {project?.root && (
-            <button className="secondary taskButton" title="Project changes" onClick={() => open('Changes')}>
+            <button className="secondary taskButton" title="Project changes" onClick={openChanges}>
               <FileText />
               <span>Changes</span>
               {pending.length > 0 && <small>{pending.length}</small>}
@@ -912,10 +986,19 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
             <MoreHorizontal />
           </IconButton>
         </header>
-        {outdated && (
+        {installed && applied && !cur.draftId && !cur.busy && !outdated && !updateStep && (
+          <UpdateShortcut key={JSON.stringify([active, project?.workspaceKey, applied.id])}
+            load={() => action('deployPreview')} disabled={working || sending}
+            install={update => installUpdate(update)} />
+        )}
+        {updateStep && <div className="updateNotice" role="status">{updateStep}</div>}
+        {outdated && !updateStep && (
           <div className="updateNotice">
             A new version is running. Save your drafts before reloading.
-            <button className="secondary" onClick={() => location.reload()}>
+            <button className="secondary" onClick={() => {
+              if (!unsent || window.confirm('Reloading discards unsent drafts in this tab. Continue?'))
+                location.reload();
+            }}>
               Reload
             </button>
           </div>
@@ -953,28 +1036,33 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
               </button>
             </div>
           ) : (
-            <div className="messages">
-              {visible.map((m, i) => (
-                <article key={m.id}>
+            <Transcript room={cur} state={state} jump={jump} working={working} blocked={feedbackBlocked}>
+              {() => {
+                const renderMessage = (m: Obj, i: number) => (
+                <article key={m.id} id={'message-' + m.id}
+                  className={jump?.room === active && jump?.message === m.id ? 'historyMatch' : ''}>
                   <Avatar id={m.by} name={settings.name} />
                   <div className="content">
                     <div className="meta">
                       <b>{author(m.by)}</b>
                       <time>{time(m.at)}</time>
-                      {m.by === 'user' && !m.targets?.length && <span className="flag">Note</span>}
-                      {m.access && (m.access !== 'discuss' || (m.automatic && m.targets?.length > 0)) && (
+                      {m.historical && <span className="flag">Historical</span>}
+                      {!m.historical && m.by === 'user' && !m.targets?.length && <span className="flag">Note</span>}
+                      {developer && m.access && (m.access !== 'discuss' || (m.automatic && m.targets?.length > 0)) && (
                         <span className="flag">
                           {m.automatic ? 'Auto / ' : ''}
                           {modeNames[m.access]}
                         </span>
                       )}
-                      {m.role && <span className="flag">{m.role}</span>}
+                      {developer && m.role && <span className="flag">{m.role}</span>}
                       {m.blind && <span className="flag">No history</span>}
-                      {m.model && (
+                      {developer && m.model && (
                         <small title={m.model}>
                           {[
                             m.model,
-                            m.effort,
+                            m.modelTask,
+                            m.modelReason,
+                            m.effort ? m.effort + ' effort' : m.modelReason && 'Default effort',
                             m.usage?.output_tokens ? m.usage.output_tokens + ' tokens' : '',
                           ]
                             .filter(Boolean)
@@ -1004,7 +1092,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                         </IconButton>
                         {m.by === 'user' &&
                           !cur.busy &&
-                          m === visible.findLast((x) => x.by === 'user') &&
+                          m === lastUser &&
                           !visible.slice(i).some((x) => x.by === 'tool' || x.patch) && (
                             <IconButton
                               title="Edit and replace last turn"
@@ -1048,16 +1136,22 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                           .map((s: string, j: number) => (j % 2 ? <mark key={j}>{s}</mark> : s))}
                       </div>
                     ) : m.by === 'tool' ? (
-                      <details>
-                        <summary>{m.text.split('\n')[0]}</summary>
+                      <details className={m.check ? 'runLog' : undefined}
+                        open={!!(developer && m.check) ||
+                          (jump?.room === active && jump?.message === m.id)}>
+                        <summary className={m.check?.ok === false ? 'warning' : undefined}>
+                          {m.check
+                            ? !developer && m.check.ok === false ? 'Checks failed or incomplete. Show details' : checkSummary(m.check, m.text)
+                            : !developer && m.text.startsWith('Reverted ') ? 'Changes undone' : m.text.split('\n')[0]}
+                        </summary>
                         <pre>{m.text}</pre>
                       </details>
                     ) : (
                       <div className="md">
-                        <Markup text={m.request ? m.text.split('```meetup')[0] : m.text} />
+                        <Markup text={m.request && jump?.message !== m.id ? m.text.split('```meetup')[0] : m.text} />
                       </div>
                     )}
-                    {m.activity?.length > 0 && (
+                    {developer && m.activity?.length > 0 && (
                       <details className="activity">
                         <summary>
                           Activity ({m.activity.length})
@@ -1066,7 +1160,8 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                         <pre>{m.activity.join('\n')}</pre>
                       </details>
                     )}
-                    {m.snapshot && <small>Review source {m.snapshot.slice(0, 12)}</small>}
+                    {developer && m.snapshot && <small>Review source {m.snapshot.slice(0, 12)}</small>}
+                    {m.quota && <div className="warning">{m.quota}</div>}
                     {m.warning && <div className="warning">{m.warning}</div>}
                     {m.taskSuggestion && project?.id === m.taskSuggestion.project && (
                       <button className="secondary" onClick={() => reviewTask(m.taskSuggestion)}>
@@ -1076,37 +1171,31 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                     )}
                     {m.check && (
                       <div className="checkReport">
-                        <div>
-                          {m.check.runs.map((run: Obj) => (
-                            <span className={run.ok ? 'passed' : 'failed'} key={run.command}>
-                              {run.command === 'npm' ? 'npm test' : run.command} /{' '}
-                              {run.ok ? 'Passed' : 'Failed'}
-                              {run.exitCode != null && ' (' + run.exitCode + ')'}
-                            </span>
-                          ))}
-                        </div>
-                        <small>
-                          {m.check.snapshot && <>Source {m.check.snapshot.slice(0, 12)} / </>}
-                          {m.check.attempts === 2 && 'Rechecked after one repair / '}
-                          {m.check.dependencies
-                            ? 'Installed packages copied'
-                            : 'No installed packages copied'}
-                          {m.check.author ? ' / Proposal by ' + author(m.check.author) : ' / Project check'}
-                        </small>
+                        {developer && (
+                          <>
+                            <div>
+                              {m.check.runs.map((run: Obj) => (
+                                <span className={run.ok ? 'passed' : 'failed'} key={run.command}>
+                                  {run.command === 'npm' ? 'npm test' : run.command} /{' '}
+                                  {run.ok ? 'Passed' : 'Failed'}
+                                  {run.exitCode != null && ' (' + run.exitCode + ')'}
+                                </span>
+                              ))}
+                            </div>
+                            <small>
+                              {m.check.snapshot && <>Source {m.check.snapshot.slice(0, 12)} / </>}
+                              {m.check.attempts === 2 && 'Rechecked after one repair / '}
+                              {m.check.dependencies
+                                ? 'Installed packages copied'
+                                : 'No installed packages copied'}
+                              {m.check.author ? ' / Proposal by ' + author(m.check.author) : ' / Project check'}
+                            </small>
+                          </>
+                        )}
                         {m.check.proposal &&
                           visible.find((x) => x.id === m.check.proposal)?.patch?.check?.at === m.check.at && (
                             <button
-                              disabled={
-                                !!(
-                                  cur.busy ||
-                                  draft ||
-                                  files.length ||
-                                  edit ||
-                                  quote ||
-                                  independent ||
-                                  review
-                                )
-                              }
+                              disabled={cur.busy || feedbackBlocked}
                               className="secondary"
                               title="Prepare a draft with the latest results and diff. Clear any draft first."
                               onClick={() => {
@@ -1145,8 +1234,17 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                                   : 'Change history'}
                           </strong>
                         </div>
-                        <code>{m.patch.files.join(', ')}</code>
-                        {patchControls(m)}
+                        {developer && <ProposalVersion patch={m.patch} />}
+                        {developer && <code>{m.patch.files.join(', ')}</code>}
+                        {patchControls(m, developer ? 'all' : 'primary')}
+                        {!developer && m.patch.check?.ok === false && <div className="warning">Checks failed</div>}
+                        {!developer && (
+                          <details>
+                            <summary>Files and more options</summary>
+                            <pre>{m.patch.files.join('\n')}</pre>
+                            {patchControls(m, 'more')}
+                          </details>
+                        )}
                       </div>
                     )}
                     {m.suggestion && (
@@ -1203,8 +1301,18 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                     )}
                   </div>
                 </article>
-              ))}
-            </div>
+                );
+                const target = jump?.room === active ? jump?.message : undefined;
+                return chatRows(visible, developer, target).map(({ index, end, label }) =>
+                  label ? (
+                    <details className="routineUpdates" key={'updates-' + visible[index].id}>
+                      <summary>{label}</summary>
+                      {visible.slice(index, end).map((message, offset) => renderMessage(message, index + offset))}
+                    </details>
+                  ) : renderMessage(visible[index], index)
+                );
+              }}
+            </Transcript>
           )}
         </section>
         <div className="bottom">
@@ -1220,7 +1328,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
               <div className="quote">
                 <FileText />
                 Shared draft by {author(shared.by)} / {shared.patch.files.length} files
-                <button className="quiet" onClick={() => open('Changes')}>
+                <button className="quiet" onClick={openChanges}>
                   Manage
                 </button>
               </div>
@@ -1439,7 +1547,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
           )}
           <div className="hint">
             <button className="quiet" onClick={contextOptions} title="Conversation settings">
-              ~{estimate.toLocaleString()} tokens{cur.compact ? ' / compacted' : ''} <ChevronDown />
+              {developer ? '~' + estimate.toLocaleString() + ' tokens' : 'Context'}{cur.compact ? ' / compacted' : ''} <ChevronDown />
             </button>
             <span>
               {note
@@ -1458,11 +1566,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                             : ' / Applies locally with undo'
                           : ' / Review before applying'
                         : '') +
-                    (targets.length === 1
-                      ? ' / ' +
-                        ((once?.models?.[targets[0]] ?? settings.models[targets[0]]) ||
-                          (targets[0] === 'gemini' ? 'gemini-4-neon-medium' : 'CLI default'))
-                      : '')
+                    (developer && targets.length === 1 ? ' / ' + modelLabel : '')
                   : draft || files.length
                     ? 'Note only. Nobody will reply.'
                     : 'Tag a teammate to start.'}
@@ -1501,39 +1605,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
               </IconButton>
             </div>
             <div className="fields">
-              {modal === 'Update Meetup' && (
-                <>
-                  <p>
-                    Update the local app from <strong>{project?.root}</strong>. This runs tests and a
-                    production build, backs up the database, then restarts Meetup for all profiles. The new
-                    code runs with your Mac account's permissions.
-                  </p>
-                  {form.changed.length ? (
-                    <>
-                      <strong>Changed files since installation</strong>
-                      <pre>{form.changed.join('\n')}</pre>
-                      {form.blocked && (
-                        <p className="warning">
-                          Installer or dependency changes require npm run deploy from the checkout.
-                        </p>
-                      )}
-                      <details>
-                        <summary>Review source diff</summary>
-                        <pre>{form.diff}</pre>
-                      </details>
-                      <p>
-                        Check these changes first. Only saved files on disk are included. Pending proposals
-                        and Git publication are excluded.
-                      </p>
-                    </>
-                  ) : (
-                    <p>The installed version matches the checkout.</p>
-                  )}
-                  {working && (
-                    <p role="status">Verifying the checkout and waiting for Meetup to restart...</p>
-                  )}
-                </>
-              )}
+              {modal === 'Chat backups' && <Backups api={api} refresh={refresh} />}
               {modal === 'Changes' && (
                 <>
                   <div className="boardHead">
@@ -1553,29 +1625,76 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                       ? 'Plan and Build include the shared draft. Further edits create a revision for approval.'
                       : 'Plan and Build use the latest files on disk.'}
                   </p>
-                  {state.installRoot &&
-                    project?.root === state.installRoot &&
-                    project?.permission === 'trusted' && (
-                      <button
-                        className="primary"
-                        disabled={cur.busy || !!cur.draftId}
-                        onClick={() => act(async () => open('Update Meetup', await action('deployPreview')))}
-                      >
-                        Update local Meetup
-                      </button>
-                    )}
-                  {!patches.length && <p>Changes made in this chat will appear here.</p>}
-                  {patches.map((m) => (
-                    <div className="changeCard" key={m.id}>
-                      <div>
-                        <strong>{author(m.by)}</strong> {m.patch.state}{' '}
-                        {cur.draftId === m.id && ' / Shared draft'}
-                        <time>{new Date(m.at).toLocaleString()}</time>
-                      </div>
-                      <code>{m.patch.files.join(', ')}</code>
-                      {patchControls(m)}
+                  {form.update && form.room === active && (
+                    <div className="changeCard localUpdate">
+                      <strong>Local Meetup update</strong>
+                      {form.update.error ? <div className="warning">{form.update.error}</div> :
+                        !form.update.changed.length ? <p>Running the saved checkout.</p> : (
+                        <>
+                          <p>{form.update.changed.length} changed files in {project?.root}</p>
+                          <details>
+                            <summary>Review files and diff</summary>
+                            <pre>{form.update.changed.join('\n')}</pre>
+                            <pre>{form.update.diff}</pre>
+                          </details>
+                          {form.update.blocked ? (
+                            <div className="warning">Installer or dependency changes require npm run deploy from the checkout.</div>
+                          ) : (
+                            <>
+                              <p>Tests and builds saved files, backs up the database and restarts all profiles.
+                                Code runs with your Mac permissions. Excludes pending drafts and Git publication.</p>
+                              <button className="primary"
+                                disabled={working || sending || cur.busy || !!cur.draftId || outdated}
+                                onClick={() => installUpdate(form.update)}>
+                                {updateStep || 'Verify and restart'}
+                              </button>
+                              {cur.busy && <small>Wait for the current turn to finish.</small>}
+                              <small>{outdated ? 'Close Changes to reload the updated app.' :
+                                unsent ? 'Save your drafts before reloading. This tab will stay open.' :
+                                'This tab reloads after a successful restart.'}</small>
+                            </>
+                          )}
+                        </>
+                      )}
+                      {!updateStep && <button className="quiet" disabled={working} onClick={openChanges}>
+                        <RefreshCw /> Refresh update
+                      </button>}
                     </div>
-                  ))}
+                  )}
+                  {!patches.length && <p>Changes made in this chat will appear here.</p>}
+                  {patches.map((m) => {
+                    const status = m.patch.state === 'pending' ? form.statuses?.[m.id] : undefined;
+                    return (
+                      <div className="changeCard" key={m.id}>
+                        <div>
+                          <strong>{author(m.by)}</strong> {m.patch.state}{' '}
+                          {cur.draftId === m.id && ' / Shared draft'}
+                          <time>{new Date(m.at).toLocaleString()}</time>
+                        </div>
+                        {developer && <ProposalVersion patch={m.patch} />}
+                        <code>{m.patch.files.join(', ')}</code>
+                        {status?.verified && (
+                          <p>Tests and build passed on current source{developer && ' ' + status.snapshot.slice(0, 8)}.</p>
+                        )}
+                        {status?.unavailable && <div className="warning">Verification status unavailable.</div>}
+                        {status && !status.unavailable && !status.verified && !status.conflict && !status.drifted && !status.needsCheck && (
+                          <p>No combined pass on current source.</p>
+                        )}
+                        {status?.conflict && (
+                          <div className="warning">{status.conflict} This draft needs revision.</div>
+                        )}
+                        {!status?.conflict && status?.drifted && (
+                          <div className="warning">Source changed since the last check.</div>
+                        )}
+                        {!status?.conflict && !status?.drifted && status?.needsCheck && (
+                          <div className="warning">
+                            Run the combined tests and build on this draft before applying it.
+                          </div>
+                        )}
+                        {patchControls(m)}
+                      </div>
+                    );
+                  })}
                 </>
               )}
               {modal === 'Tasks' && (
@@ -1935,12 +2054,39 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                       : 'Apply these changes to the original project?'}{' '}
                     Meetup checks every affected file against the checkpoint.
                   </p>
-                  {form.needsCheck && (
+                  {form.verified && (
+                    <p>Tests and build passed on current source{developer && ' ' + form.snapshot.slice(0, 8)}.</p>
+                  )}
+                  {!form.reverse && !form.verified && !form.conflict && !form.needsCheck && !form.drifted && (
+                    <p>No combined pass on current source.</p>
+                  )}
+                  {form.conflict && (
                     <div className="warning">
-                      Run the combined tests and build on this draft before applying it.
+                      {form.conflict}{' '}
+                      {form.reverse
+                        ? 'This change cannot be undone automatically.'
+                        : 'This draft needs revision before it can be applied.'}
+                    </div>
+                  )}
+                  {!form.conflict && (form.needsCheck || form.drifted) && (
+                    <div className="warning">
+                      {form.drifted
+                        ? 'Source changed since the last check.'
+                        : 'Run the combined tests and build on this draft before applying it.'}{' '}
+                      <button
+                        disabled={working || cur.busy}
+                        onClick={() => open('Run checks', { id: form.id, applied: form.reverse, command: 'verify' })}
+                      >
+                        Run checks
+                      </button>
                     </div>
                   )}
                   <pre>{form.diff}</pre>
+                  {installed && form.verified && form.update && !form.reverse && (
+                    <UpdateShortcut pending preview={form.update}
+                      disabled={!!(working || sending || cur.busy || outdated || form.conflict || form.needsCheck)}
+                      install={update => installUpdate(update, form.id)} />
+                  )}
                 </>
               )}
               {modal === 'Git review' && (
@@ -2134,6 +2280,13 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                     this Mac unless you explicitly share them.
                   </p>
                   {field('name', 'Your name')}
+                  <label className="toggle">
+                    <input type="checkbox" checked={!!form.developerMode}
+                      onChange={e => editField('developerMode', e.target.checked)} />
+                    Developer mode
+                  </label>
+                  <small>Show activity, file names, model details and full check logs in chat.
+                    When off, routine updates are grouped. Warnings and approvals stay visible.</small>
                   {field('profile', 'Shared profile', 5, 'Background, experience and preferences...')}
                   {field('memory', 'Shared memory', 4, 'Facts and decisions to remember...')}
                   <h3>Original memory exports</h3>
@@ -2225,7 +2378,10 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                     {form.temporary
                       ? 'Applies to the next tagged message in this chat. A note will not use it.'
                       : 'These choices apply to future messages in all chats.'}{' '}
-                    Follow-ups go to the last individual unless you choose a silent note.
+                    Auto by task prefers economical models for coding and routine replies, and stronger
+                    models for plans, reviews, research and decisions. It skips models marked as requiring
+                    usage credits and falls back to the provider default. Selecting a model or effort
+                    overrides Auto for that participant.
                   </p>
                   {providers.map((id) => (
                     <div className="model" key={id}>
@@ -2251,7 +2407,9 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                           }
                         />
                       )}
-                      {health[id] && <p>{health[id]}</p>}
+                      <p className={/low quota|limit reached|expired|missing|unable|check |sign in/i.test(health[id]) ? 'warning' : ''}>
+                        {health[id] || 'Checking account...'}
+                      </p>
                     </div>
                   ))}
                   <div className="pair modelChecks">
@@ -2272,14 +2430,20 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
               {modal === 'Connections' && (
                 <>
                   <p>
-                    Add a trusted MCP server. Select it inside a project to expose its tools. Access tokens
-                    and configuration stay in your local database, unencrypted.
+                    Add a trusted MCP server. Select it inside a project to expose its tools. Settings and tokens are stored unencrypted on the Meetup host.
                   </p>
                   {connections.map((c) => (
                     <div className="row" key={c.id}>
                       <Plug />
-                      {c.name} <small>{c.count} tools</small>
+                      {c.name} <small>{c.source && c.source + ' - '}{c.count} tools</small>
                       <div className="grow" />
+                      {c.notice && <small className="warning">{c.notice}</small>}
+                      <button type="button" disabled={working} onClick={() => act(async () => {
+                        if (!window.confirm('Reconnect ' + c.name + '? This contacts its server or starts its configured command on the host.')) return;
+                        const result = await api('reconnect', { id: c.id, confirm: true });
+                        editField('urlToOpen', result.url || '');
+                        if (!result.url) toast('Reconnected');
+                      })}>Reconnect</button>
                       <IconButton
                         title="Disconnect"
                         click={() =>
@@ -2292,6 +2456,68 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                       </IconButton>
                     </div>
                   ))}
+                  {form.urlToOpen && (
+                    <a href={form.urlToOpen} target="_blank" rel="noreferrer">
+                      Complete sign-in in a new tab
+                    </a>
+                  )}
+                  {profileId === 'default' && (
+                    <>
+                      <h3>Link existing servers</h3>
+                      <p>
+                        Scan Codex and user settings from Claude Code and Claude Desktop.
+                        Scanning does not start servers. Linked settings stay at the source.
+                        You may need to sign in again.
+                      </p>
+                      <button disabled={working} onClick={() => act(async () => {
+                        V(await api('scanMcp'));
+                      })}>
+                        {form.groups ? 'Scan again' : 'Scan Codex and Claude'}
+                      </button>
+                      {!form.selected && form.groups?.map((group: Obj) => (
+                        <section className="mcp-source" key={group.source}>
+                          <strong>{group.source}</strong>
+                          {group.error ? <p>{group.error}</p> : !group.servers.length &&
+                            <p>No enabled servers found.</p>}
+                          {group.servers.map((item: Obj) => (
+                            <div key={item.name}>
+                              <span>{item.name}<small>{item.error || item.target}</small></span>
+                              {!item.error && <button disabled={working} onClick={() => V({
+                                groups: form.groups, selected: item,
+                                name: item.name.replace(/[^a-z0-9_-]/gi, '-').slice(0, 33),
+                              })}>Review</button>}
+                            </div>
+                          ))}
+                        </section>
+                      ))}
+                      {form.selected && (
+                        <>
+                          <button disabled={working} onClick={() => V({ groups: form.groups })}>
+                            Back to servers
+                          </button>
+                          <strong>{form.selected.source} / {form.selected.name}</strong>
+                          <p>{form.selected.target}. {form.selected.local
+                            ? 'Connecting runs the configured command as your Mac user. Check the executable and arguments in the source first.'
+                            : 'Connecting contacts this endpoint with its configured headers.'}
+                            {' '}Only connect trusted servers. Select projects separately after connecting.
+                          </p>
+                          {field('name', 'Unique name in Meetup')}
+                          <button className="primary" disabled={working || !form.name}
+                            onClick={() => act(async () => {
+                              const item = form.selected;
+                              const res = await api('importMcp', {
+                                name: form.name, source: item.source, server: item.name,
+                                revision: item.revision, confirm: true,
+                              });
+                              V({ groups: form.groups, urlToOpen: res.url });
+                              if (!res.url) toast('Connected. Enable this server in Project settings.');
+                            })}>
+                            {form.selected.local ? 'Run and connect' : 'Connect server'}
+                          </button>
+                        </>
+                      )}
+                    </>
+                  )}
                   <h3>Add a server</h3>
                   <div className="tabs">
                     {['Notion', 'GitHub', 'HTTP', 'Local'].map((k) => (
@@ -2362,11 +2588,6 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                       </button>
                     </>
                   )}
-                  {form.urlToOpen && (
-                    <a href={form.urlToOpen} target="_blank" rel="noreferrer">
-                      Complete sign-in in a new tab
-                    </a>
-                  )}
                 </>
               )}
               {modal === 'Context' && form.history && <pre>{form.prompt}</pre>}
@@ -2397,17 +2618,33 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                     shared on the next mention.
                   </p>
                   <h3>{form.request.tool}</h3>
+                  {form.historyRequest && <>
+                    <p>Search for {String(form.request.args.q || 'recent messages')}. Choose another project only when you want to share its history here. Approval saves up to 10 excerpts in this chat for future participants.</p>
+                    <select aria-label="Source project" value={form.source} disabled={working}
+                      onChange={e => {
+                        const source = e.target.value;
+                        V({ ...form, source, diff: '', revision: '' });
+                        act(async () => {
+                          const data = await api('tool', { room: active, id: form.id, source });
+                          V({ ...form, ...data });
+                        });
+                      }}>
+                      <option disabled value="">Select a project</option>
+                      {projects.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
+                    </select>
+                  </>}
                   <pre>{form.diff ?? JSON.stringify(form.request.args, null, 2)}</pre>
                 </>
               )}
             </div>
             <div className="buttons">
               <button className="secondary" onClick={close}>
-                {['Connections', 'Context', 'Tasks', 'Workspace files', 'Changes'].includes(modal)
+                {['Chat backups', 'Connections', 'Context', 'Tasks', 'Workspace files', 'Changes'].includes(modal)
                   ? 'Close'
                   : 'Cancel'}
               </button>
               {![
+                'Chat backups',
                 'Context',
                 'Connections',
                 'Decisions',
@@ -2420,30 +2657,11 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                   className="primary"
                   disabled={
                     working ||
-                    (modal === 'Review changes' && form.needsCheck) ||
-                    (modal === 'Update Meetup' && (!form.changed.length || form.blocked))
+                    (modal === 'Review action' && form.historyRequest && !form.revision) ||
+                    (modal === 'Review changes' && (form.needsCheck || form.conflict))
                   }
                   onClick={() =>
                     act(async () => {
-                      if (modal === 'Update Meetup') {
-                        const { release } = await action('deployLocal', {
-                          workspaceKey: project?.workspaceKey,
-                          revision: form.revision,
-                          confirm: true,
-                        });
-                        for (let i = 0; i < 60; i++) {
-                          await new Promise((resolve) => setTimeout(resolve, 1000));
-                          const version = await api('version').catch(() => null);
-                          if (version?.release === release && !version.updating) {
-                            close();
-                            toast('Meetup updated. Reload when your drafts are saved.');
-                            return;
-                          }
-                        }
-                        throw Error(
-                          'Restart could not be verified. Check the login service and the server log.',
-                        );
-                      }
                       if (modal === 'Task') {
                         await action('task', { project: project?.id, task: form });
                         open('Tasks');
@@ -2467,9 +2685,14 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                         close();
                         await send({ ...payload, nativeConfirmed: true });
                         return;
-                      } else if (modal === 'Review changes')
-                        await action('patch', { id: form.id, confirm: true, reverse: form.reverse });
-                      else if (modal === 'Run checks') {
+                      } else if (modal === 'Review changes') {
+                        try {
+                          await action('patch', { id: form.id, confirm: true, reverse: form.reverse });
+                        } catch (e) {
+                          open('Review changes', { id: form.id, ...(await action('patch', { id: form.id })) });
+                          throw e;
+                        }
+                      } else if (modal === 'Run checks') {
                         close();
                         setChecking(active);
                         follow.current = true;
@@ -2511,6 +2734,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                           room: active,
                           id: form.id,
                           revision: form.revision,
+                          source: form.source,
                           approved: true,
                         });
                       } else if (modal === 'Models') {
@@ -2527,12 +2751,8 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                   }
                 >
                   {working
-                    ? modal === 'Update Meetup'
-                      ? 'Updating...'
-                      : 'Saving...'
-                    : modal === 'Update Meetup'
-                      ? 'Verify and restart'
-                      : modal === 'Native workspace'
+                    ? 'Saving...'
+                    : modal === 'Native workspace'
                         ? 'Start ' + preview.access
                         : modal === 'Review changes'
                           ? form.reverse

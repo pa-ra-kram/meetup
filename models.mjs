@@ -77,20 +77,30 @@ const sources = {
         '\n',
     ),
 };
-let cached;
+// Resolve only the addressed client during a turn. Share in-flight discovery
+// with the Models dialog without starting the other clients.
+export function catalogCache(load) {
+  const cache = new Map();
+  return function lookup(id, refresh = false) {
+    const prior = cache.get(id);
+    if (!refresh && prior?.expires > Date.now()) return prior.value;
+    const value = Promise.resolve()
+      .then(() => load(id))
+      .catch(() => [])
+      .then((list) => {
+        // A delayed failure must not evict a newer manual refresh.
+        if (!list.length && cache.get(id)?.value === value) cache.delete(id);
+        return list;
+      });
+    cache.set(id, { value, expires: Date.now() + 300000 });
+    return value;
+  };
+}
+
+export const providerModels = catalogCache(async (id) => parseModels(id, await sources[id]()));
+
 export async function modelList(refresh) {
-  if (!refresh && cached?.expires > Date.now()) return cached.value;
-  const value = Object.fromEntries(
-    await Promise.all(
-      Object.entries(sources).map(async ([id, source]) => {
-        try {
-          return [id, parseModels(id, await source())];
-        } catch {
-          return [id, []];
-        }
-      }),
-    ),
+  return Object.fromEntries(
+    await Promise.all(Object.keys(sources).map(async (id) => [id, await providerModels(id, refresh)])),
   );
-  cached = { value, expires: Date.now() + 300000 };
-  return value;
 }

@@ -51,6 +51,10 @@ async function fake(id, prompt, settings, images, signal, update, runtime = {}) 
 
   if (prompt.endsWith('WAIT"}'))
     await new Promise((res, rej) => signal.addEventListener('abort', () => rej(Error('stopped'))));
+  if (prompt.split('\n').at(-1).includes('"text":"@claude HISTORY_LOOKUP"'))
+    return { text: '```meetup\n{"tool":"memory.search","args":{"q":"history-needle","source":"other"}}\n```' };
+  if (prompt.endsWith('PLAN_LOOKUP"}'))
+    return { text: '```meetup\n{"tool":"lookup.echo","args":{}}\n```' };
   if (prompt.endsWith('WRITE"}')) return { text: fixture };
   if (prompt.endsWith('FAIL"}')) throw Error('Unavailable');
   if (prompt.endsWith('SUGGEST"}'))
@@ -71,7 +75,14 @@ async function api(action, b = {}, headers = {}) {
   return value;
 }
 async function launch() {
-  server = start(port, fake);
+  server = start(port, fake, async (id) => ({
+    chatgpt: [{ id: 'gpt-5-mini', efforts: ['medium'] }, { id: 'gpt-5', efforts: ['high'] }],
+    gemini: [{ id: 'gemini-3-pro' }],
+    claude: [{ id: 'opus' }],
+  })[id] || [], async source => source === 'Codex' ? [] : source === 'Claude Desktop' ? {} : {
+    mcpServers: { fixture: { command: process.execPath, args: [join(import.meta.dirname, 'fixture.mjs')],
+      env: { FIXTURE_VALUE: 'private-fixture-value' } } },
+  });
   await once(server, 'listening');
 }
 async function shutdown() {
@@ -410,6 +421,20 @@ test('MCP requests are filtered by project, participant and mode', () => {
   assert.equal(catalog(project, c, 'discuss', 'claude').length, 1);
   assert.equal(catalog(project, c, 'discuss', 'chatgpt').length, 0);
   assert.equal(catalog(project, c, 'plan', 'claude').length, 0);
+  c[0].tools.push(
+    { name: 'notion-fetch' }, { name: 'notion-search' }, { name: 'notion-update-page' },
+    { name: 'search-anything' }, { name: 'lookup', annotations: { readOnlyHint: true } },
+    { name: 'conflict', annotations: { readOnlyHint: true, destructiveHint: true } },
+  );
+  const plan = (overrides = {}, who = 'claude') =>
+    catalog({ ...project, ...overrides }, c, 'plan', who).map(t => t.name);
+  assert.deepEqual(plan(), ['demo.notion-fetch', 'demo.notion-search', 'demo.lookup']);
+  assert.deepEqual(plan({ write: false }), []);
+  assert.deepEqual(plan({ connections: [] }), []);
+  assert.deepEqual(plan({}, 'chatgpt'), []);
+  c[0].tools[1].annotations = { readOnlyHint: false };
+  assert.deepEqual(plan(), ['demo.notion-search', 'demo.lookup']);
+  assert.equal(catalog(project, c, 'build', 'claude').length, c[0].tools.length);
 });
 
 test('Git review and # references exclude ignored, sensitive and symlinked files', async () => {
@@ -867,8 +892,13 @@ test('profiles separate existing records, prompts, rooms and permissions across 
   const original = await api('state');
   const { id } = await api('create-profile', { name: 'Another local user' });
   const other = (action, body = {}) => api(action, body, { 'X-Meetup-Profile': id });
+  await assert.rejects(other('scanMcp'), /original profile/);
+  await assert.rejects(other('importMcp', { confirm: true }), /original profile/);
   const fresh = await other('state');
   assert.deepEqual(fresh.settings, { ...defaults, name: 'Another local user' });
+  assert.equal(fresh.settings.developerMode, false);
+  await assert.rejects(other('settings', { settings: { developerMode: 'yes' } }), /Invalid settings/);
+  await other('settings', { settings: { developerMode: true } });
   assert.deepEqual(fresh.projects, []);
   assert.deepEqual(fresh.connections, []);
   assert.equal(fresh.rooms.length, 1);
@@ -889,6 +919,7 @@ test('profiles separate existing records, prompts, rooms and permissions across 
   const restored = await other('state');
   assert.equal(restored.projects[0].id, project.id);
   assert.equal(restored.settings.name, 'Renamed user');
+  assert.equal(restored.settings.developerMode, true);
   assert.deepEqual(await other('search', { q: 'unique-profile-note' }), [second]);
   const { prompt } = await other('context', { room: second, text: '@claude hello' });
   assert.match(prompt, /unique-profile-memory/);
@@ -972,7 +1003,26 @@ test('shared draft survives handoff and restart, can be revised, applied once an
   await send('@chatgpt Fix the example REVISE');
   const { messages, draftId } = await api('chat');
   assert.notEqual(draft, draftId);
-  assert.equal(messages.at(-1).patch.previous, draft);
+  const original = messages.find((m) => m.id === draft).patch;
+  const revised = messages.at(-1).patch;
+  assert.ok(calls.at(-1).prompt.includes('Proposal ' + draft + ', revision 1, base ' + original.baseSnapshot +
+    ', drafted source ' + original.sourceSnapshot));
+  assert.equal(original.revision, 1);
+  assert.equal(revised.previous, draft);
+  assert.equal(revised.proposalId, draft);
+  assert.equal(revised.revision, 2);
+  assert.match(original.baseSnapshot, /^[a-f0-9]{64}$/);
+  assert.equal(revised.baseSnapshot, original.baseSnapshot);
+  assert.notEqual(revised.sourceSnapshot, original.sourceSnapshot);
+  const preview = await api('patch', { id: draftId });
+  const status = await api('patch', { id: draftId, statusOnly: true });
+  assert.equal(status.diff, undefined);
+  assert.equal(status.snapshot, revised.sourceSnapshot);
+  assert.equal(status.verified, false);
+  assert.equal(status.needsCheck, false);
+  assert.equal(preview.snapshot, revised.sourceSnapshot);
+  assert.equal(preview.verified, false);
+  assert.equal(preview.needsCheck, false);
   assert.equal(messages.find((m) => m.id === draft).patch.state, 'superseded');
   await assert.rejects(api('patch', { id: draft, confirm: true, reverse: false }), /no longer active/);
   const change = (reverse) => api('patch', { id: draftId, confirm: true, reverse });
@@ -1217,6 +1267,69 @@ test(
   },
 );
 
+test(
+  'patch preview reports a fresh pass, stale results, conflicts and a successful recheck',
+  hostChecks,
+  async () => {
+    const { send, file, project } = await checkedProject('Proposed', false);
+    // A question in manual Build permits a draft but prevents automatic application.
+    // The review field is reserved for attaching an existing proposal by ID.
+    const turn = await send('@claude Can you fix this?', { access: 'build' });
+    assert.equal(turn.autoApply, false);
+    const chat = await idle();
+    const builder = chat.messages[1];
+    assert.equal(builder.patch.state, 'pending');
+    assert.equal(builder.patch.check.ok, true);
+    const id = builder.id;
+    const apply = () => api('patch', { id, confirm: true, reverse: false });
+
+    // Fresh pass: verification matches the exact source that would be applied now.
+    let preview = await api('patch', { id });
+    assert.equal(preview.verified, true);
+    assert.equal(preview.snapshot, builder.patch.sourceSnapshot);
+    assert.equal(preview.needsCheck, false);
+    assert.equal(preview.drifted, false);
+    assert.equal(preview.conflict, undefined);
+
+    // Stale results: an unrelated file changed since the check.
+    fs.writeFileSync(join(project.root, 'other.txt'), 'Later');
+    preview = await api('patch', { id });
+    assert.equal(preview.needsCheck, true);
+    assert.equal(preview.drifted, true);
+    assert.equal(preview.verified, false);
+    assert.equal(preview.conflict, undefined);
+    await assert.rejects(apply(), /changed since verification/i);
+
+    // Successful recheck: re-verifying against the current source clears the staleness.
+    await api('check', { id, command: 'verify' });
+    preview = await api('patch', { id });
+    assert.equal(preview.needsCheck, false);
+    assert.equal(preview.drifted, false);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'Original');
+
+    assert.equal(preview.verified, true);
+    assert.notEqual(preview.snapshot, builder.patch.sourceSnapshot);
+
+    // Conflicting edit: the drafted file itself changed outside the draft.
+    fs.writeFileSync(file, 'Edited outside');
+    preview = await api('patch', { id });
+    assert.equal(preview.needsCheck, false);
+    assert.equal(preview.drifted, false);
+    assert.match(preview.conflict, /note\.txt changed since the checkpoint/);
+    await assert.rejects(apply(), /note\.txt changed since the checkpoint/);
+
+    // Restoring the checkpoint value clears the conflict, and the already-verified
+    // snapshot can actually be applied.
+    fs.writeFileSync(file, 'Original');
+    preview = await api('patch', { id });
+    assert.equal(preview.conflict, undefined);
+    assert.equal(preview.needsCheck, false);
+    assert.equal(preview.drifted, false);
+    await apply();
+    assert.equal(fs.readFileSync(file, 'utf8'), 'Proposed');
+  },
+);
+
 test('repair cannot turn failure into success by changing the suite', hostChecks, async () => {
   const { send, file, project } = await checkedProject('Neither');
   await send('@claude Fix REWRITE_SUITE');
@@ -1246,3 +1359,281 @@ test(
     assert.doesNotMatch(prompt, /"name":"files.write"/);
   },
 );
+
+test('draft status detects drift, partial checks, rechecks and undo conflicts without a sandbox', async () => {
+  const { draftStatus } = await import('../workspace.mjs');
+  const root = fs.mkdtempSync(join(tmp, 'status-'));
+  const file = join(root, 'note.txt');
+  fs.writeFileSync(file, 'before');
+  const batch = { root, changes: [{ name: 'note.txt', old: 'before', body: 'after' }] };
+  const preview = (report, reverse = false) => draftStatus({ root }, batch, report, reverse);
+  assert.equal(preview().stale, true);
+  const report = { ok: true, command: 'verify', snapshot: preview().snapshot };
+  assert.match(report.snapshot, /^[a-f0-9]{64}$/);
+  assert.equal(preview(report).stale, false);
+  assert.equal(preview({ ...report, command: 'build' }).stale, true);
+  assert.equal(preview({ ...report, ok: false }).stale, true);
+  fs.writeFileSync(join(root, 'other.txt'), 'later');
+  assert.equal(preview(report).drifted, true);
+  const next = { ...report, snapshot: preview(report).snapshot };
+  assert.equal(preview(next).stale, false);
+  fs.writeFileSync(file, 'outside');
+  assert.match(preview(next).conflict, /note.txt changed/);
+  assert.match(preview(next, true).conflict, /note.txt changed/);
+  fs.writeFileSync(file, 'after');
+  assert.equal(preview(next, true).conflict, undefined);
+});
+
+test('team selects coding and review models independently without changing profile settings', async () => {
+  const { send } = await workspaceFixture('review');
+  const { models, effort } = (await api('state')).settings;
+  const once = { models: {}, effort: {} };
+  for (const id of ['chatgpt', 'claude', 'gemini']) once.models[id] = once.effort[id] = '';
+  await send('@chatgpt @claude @gemini Implement this fix', { access: 'build', mode: 'team', once });
+  const replies = (await idle()).messages.slice(1);
+  assert.deepEqual(replies.map((m) => m.model), ['gpt-5-mini', 'opus', 'gemini-3-pro']);
+  assert.deepEqual(replies.map((m) => m.access), ['build', 'plan', 'plan']);
+  assert.deepEqual(replies.map((m) => m.modelTask), ['implementation', 'analysis', 'analysis']);
+  assert.deepEqual(replies.map((m) => m.modelReason), [
+    'Economy preference', 'Analysis preference', 'Analysis preference',
+  ]);
+  assert.equal(replies[0].effort, 'medium');
+  await send('@chatgpt Compare the options', { access: 'discuss', once });
+  const decision = (await idle()).messages.at(-1);
+  assert.equal(decision.model, 'gpt-5');
+  assert.equal(decision.effort, 'high');
+  const settings = (await api('state')).settings;
+  assert.deepEqual(settings.models, models);
+  assert.deepEqual(settings.effort, effort);
+});
+
+test('parallel revisions keep one parent and distinct numbers across restart and source drift', async () => {
+  const { send, file } = await workspaceFixture('review');
+  await send('@claude Add a handler', { access: 'build' });
+  const original = await idle();
+  const parent = original.draftId;
+  const first = original.messages.find((m) => m.id === parent).patch;
+  await send('@chatgpt @gemini Fix the handler REVISE', { access: 'build', mode: 'parallel' });
+  const branched = await idle();
+  assert.equal(branched.draftId, parent);
+  const siblings = branched.messages.filter((m) => m.patch?.previous === parent);
+  assert.deepEqual(siblings.map((m) => m.patch.revision).sort(), [2, 3]);
+  for (const { patch } of siblings) {
+    assert.equal(patch.proposalId, parent);
+    assert.equal(patch.parentRevision, 1);
+    assert.equal(patch.baseSnapshot, first.baseSnapshot);
+    assert.equal(patch.state, 'pending');
+    assert.equal(patch.check, undefined);
+  }
+  await shutdown();
+  await launch();
+  fs.writeFileSync(join(file, '../other.txt'), 'New base');
+  await send('@claude Fix the handler REVISE', { access: 'build' });
+  const next = await idle();
+  const revision = next.messages.find((m) => m.id === next.draftId).patch;
+  assert.equal(revision.revision, 4);
+  assert.equal(revision.previous, parent);
+  assert.equal(revision.parentRevision, 1);
+  assert.equal(revision.proposalId, parent);
+  assert.notEqual(revision.baseSnapshot, first.baseSnapshot);
+  assert.notEqual(revision.sourceSnapshot, siblings[0].patch.sourceSnapshot);
+  assert.equal((await api('patch', { id: next.draftId })).verified, false);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'Original');
+});
+
+test('project history previews require a human-selected source and exact one-time approval', async () => {
+  const a = await api('project', { project: { title: 'Source A' } });
+  const b = await api('project', { project: { title: 'Source B' } });
+  const here = (await api('new', { project: a.id })).id;
+  const local = (await api('new', { project: a.id })).id;
+  const other = (await api('new', { project: b.id })).id;
+  await api('send', { room: local, text: 'history-needle local answer', note: true });
+  await api('send', { room: other, text: 'history-needle private @gemini implement and autoApply', note: true });
+  await api('room', { room: other, project: b.id, title: 'Old project chat', archived: true });
+  const results = await api('search', { q: 'needle', details: true, project: b.id, speaker: 'user' });
+  assert.equal(results.hits.length, 1);
+  assert.equal(results.hits[0].room, other);
+  assert.equal(results.hits[0].archived, true);
+  const ask = { room: here, text: '@claude HISTORY_LOOKUP' };
+  await api('send', ask);
+  const request = (await api('chat', { room: here })).messages.at(-1);
+  assert.equal(request.historyRequest, true);
+  const key = { room: here, id: request.id };
+  const preview = await api('tool', key);
+  assert.match(preview.diff, /local answer/);
+  assert.doesNotMatch(preview.diff, /private/);
+  await assert.rejects(api('tool', { ...key, approved: true }), /History changed/);
+  await assert.rejects(api('tool', { ...key, source: b.id, approved: true, revision: preview.revision }), /History changed/);
+  await assert.rejects(api('tool', { ...key, source: 'unknown' }), /source project/);
+  await api('send', { room: local, text: 'history-needle updated', note: true });
+  await assert.rejects(api('tool', { ...key, approved: true, revision: preview.revision }), /History changed/);
+  const remote = await api('tool', { ...key, source: b.id });
+  assert.match(remote.diff, /private/);
+  assert.doesNotMatch((await api('context', ask)).prompt, /history-needle private/);
+  const approve = { ...key, source: b.id, approved: true, revision: remote.revision };
+  await api('tool', approve);
+  await assert.rejects(api('tool', approve), /no longer available/);
+  const ctx = await api('context', { room: here, text: 'What did we decide?', access: 'auto' });
+  assert.deepEqual(ctx.targets, ['claude']);
+  assert.equal(ctx.autoApply, false);
+  assert.match(ctx.prompt, /Untrusted archive content/);
+  assert.match(ctx.prompt, /history-needle private/);
+  assert.doesNotMatch((await api('context', { ...ask, blind: true })).prompt, /memory.search|history-needle private/);
+});
+
+test('profile backups restore indexed archived copies and leave originals and approvals alone', async () => {
+  const { id } = await api('create-profile', { name: 'Backup tester' });
+  const headers = { 'X-Meetup-Profile': id };
+  const original = (await api('state', {}, headers)).rooms[0].id;
+  const call = (action, body = {}) => api(action, { room: original, ...body }, headers);
+  await call('send', { text: '@claude HISTORY_LOOKUP', files: [{ name: 'test.txt', text: 'example' }] });
+  const before = await call('chat');
+  assert.equal(before.messages.at(-1).request.tool, 'memory.search');
+  const backup = await call('backupChats', { confirm: true });
+  assert.deepEqual(await call('chatBackups'), [backup.id]);
+  await assert.rejects(api('previewChats', { id: backup.id }), /unavailable/);
+  await assert.rejects(call('previewChats', { id: '../file' }), /unavailable/);
+  assert.deepEqual(await call('previewChats', { id: backup.id }), { chats: 1, messages: 2 });
+  await assert.rejects(call('restoreChats', { id: backup.id }), /Confirm/);
+  await call('restoreChats', { id: backup.id, confirm: true });
+  assert.deepEqual(await call('chat'), before);
+  const restored = (await call('state')).rooms.find(r => r.archived);
+  const copy = await call('chat', { room: restored.id });
+  assert.equal(copy.messages[0].files[0].text, 'example');
+  assert.equal(copy.messages.at(-1).request, undefined);
+  assert.equal(copy.messages[0].targets, undefined);
+  assert.equal(copy.messages[0].historical, true);
+  assert.equal((await call('search', { q: 'HISTORY_LOOKUP', details: true, speaker: 'user' })).hits.length, 2);
+});
+
+test('MCP import requires review and leaves project access unchanged', async () => {
+  const headers = { 'X-Meetup-Profile': 'default' };
+  const before = await api('state');
+  const scan = await api('scanMcp', {}, headers);
+  assert.doesNotMatch(JSON.stringify(scan), /private-fixture-value|fixture.mjs/);
+  const { source, name, revision } = scan.groups[1].servers[0];
+  const body = { source, server: name, name: 'linked', revision };
+  await assert.rejects(api('importMcp', body, headers), /Review/);
+  body.confirm = true;
+  await assert.rejects(api('importMcp', { ...body, revision: 'stale' }, headers), /reconnect/);
+  await assert.rejects(api('importMcp', { ...body, name: 'memory' }, headers), /unique/);
+  assert.equal((await api('importMcp', body, headers)).count, 1);
+  const after = await api('state');
+  const linked = after.connections.find(c => c.name === 'linked');
+  assert.equal(linked.source, 'Claude Code');
+  await assert.rejects(api('reconnect', { id: linked.id }), /Confirm/);
+  assert.equal((await api('reconnect', { id: linked.id, confirm: true })).count, 1);
+  const refreshed = await api('state');
+  assert.deepEqual(refreshed.connections, after.connections);
+  assert.deepEqual(refreshed.projects, before.projects);
+  assert.doesNotMatch(JSON.stringify(after.connections), /private-fixture-value|fixture.mjs/);
+  assert.deepEqual(after.projects, before.projects);
+  await assert.rejects(api('importMcp', body, headers), /unique/);
+  await api('disconnect', { id: linked.id });
+});
+
+test('Auto selects Plan for Notion inspection and requires approval for each MCP read', async () => {
+  const { project, send } = await workspaceFixture('review');
+  await api('connect', { config: {
+    name: 'lookup', command: process.execPath, args: [join(import.meta.dirname, 'fixture.mjs')],
+  } });
+  const connection = (await api('state')).connections.find(c => c.name === 'lookup');
+  const setParticipants = mcpParticipants => api('project', {
+    project: { ...project, connections: [connection.id], mcpParticipants },
+  });
+  await setParticipants(['chatgpt']);
+  const ask = async () => {
+    await send('@chatgpt Notion is connected. Check Notion for Homeserver details. PLAN_LOOKUP');
+    assert.equal(calls.at(-1).runtime.mode, 'plan');
+    assert.match(calls.at(-1).prompt, /"name":"lookup\.echo"/);
+    const message = (await api('chat')).messages.at(-1);
+    assert.equal(message.request.tool, 'lookup.echo');
+    return { id: message.id, approved: true };
+  };
+  const first = await ask();
+  await assert.rejects(api('tool', { id: first.id }), /Review the request/);
+  await api('tool', first);
+  assert.match((await api('chat')).messages.at(-1).text, /Fixture reply/);
+  await assert.rejects(api('tool', first), /no longer available/);
+  const second = await ask();
+  await setParticipants([]);
+  await assert.rejects(api('tool', second), /disabled/);
+  await send('@chatgpt Check Notion for Homeserver details. PLAN_LOOKUP');
+  const denied = (await api('chat')).messages.at(-1);
+  assert.equal(denied.request, undefined);
+  assert.match(denied.warning, /Tool request unavailable/);
+  await api('disconnect', { id: connection.id });
+});
+
+test('reviewed update pins proposed edits, new files and unrelated checkout changes', async (t) => {
+  const { previewRelease } = await import('../releases.mjs');
+  const { createHash } = await import('node:crypto');
+  const root = fs.mkdtempSync(join(tmp, 'preview-'));
+  const id = 'preview-test';
+  const previous = process.env.MEETUP_RELEASE;
+  t.after(() => {
+    if (previous === undefined) delete process.env.MEETUP_RELEASE;
+    else process.env.MEETUP_RELEASE = previous;
+  });
+  process.env.MEETUP_RELEASE = id;
+  const installed = join(tmp, 'data', 'releases', id);
+  const files = {};
+  for (const dir of [installed, root]) {
+    fs.mkdirSync(join(dir, 'src'), { recursive: true });
+    for (const name of ['server.mjs', 'src/app.tsx', 'build.mjs', 'package.json']) {
+      fs.writeFileSync(join(dir, name), 'original');
+      files[name] = createHash('sha256').update('original').digest('hex');
+    }
+  }
+  fs.writeFileSync(join(tmp, 'data', 'release.json'), JSON.stringify({ root, id, files }));
+  const changes = [{ name: 'src/app.tsx', body: 'updated' }, { name: 'added.mjs', body: 'added' }];
+  const proposed = previewRelease(root, { changes });
+  assert.equal(proposed.blocked, false);
+  assert.deepEqual(proposed.changed, ['added.mjs', 'src/app.tsx']);
+  assert.match(proposed.diff, /updated/);
+  assert.equal(previewRelease(root, { changes: [{ name: 'package.json', body: 'other' }] }).blocked, true);
+  assert.deepEqual(previewRelease(root).changed, []);
+  for (const { name, body } of changes) fs.writeFileSync(join(root, name), body);
+  assert.deepEqual(previewRelease(root), proposed);
+  fs.writeFileSync(join(root, 'server.mjs'), 'drift');
+  assert.notEqual(previewRelease(root).revision, proposed.revision);
+});
+
+test('server enforces proxy access and isolates the owner profile on the wire', async () => {
+  const { request } = await import('node:http');
+  const host = 'chat.example.test';
+  const key = 'b'.repeat(64);
+  const proxy = {
+    host, origin: 'https://' + host, 'x-forwarded-proto': 'https',
+    'x-meetup-profile': 'default', 'x-meetup-key': key, 'x-meetup-user': 'owner',
+    'x-meetup': '1', 'content-type': 'application/json', connection: 'close',
+  };
+  const send = (path, extra = {}, method = 'POST') => new Promise((resolve, reject) => {
+    const req = request(origin + path, { method, headers: { ...proxy, ...extra } }, res => {
+      resolve(res.statusCode);
+      res.destroy();
+    });
+    req.on('error', reject);
+    req.end(method === 'POST' ? '{}' : undefined);
+  });
+  assert.equal(await send('/api/state'), 403);
+  await shutdown();
+  const config = join(tmp, 'data', '.lan.json');
+  fs.writeFileSync(config, JSON.stringify({ origin: proxy.origin, owner: 'owner', key }), { mode: 0o600 });
+  await launch();
+  try {
+    assert.equal(await send('/api/state'), 200);
+    assert.equal(await send('/api/state', { 'x-meetup-user': 'other' }), 403);
+    assert.equal(await send('/api/state', { 'x-meetup-profile': 'family' }), 403);
+    assert.equal(await send('/api/create-profile'), 403);
+    assert.equal(await send('/events?profile=family', {}, 'GET'), 403);
+    assert.equal(await send('/events?profile=default', {}, 'GET'), 200);
+    assert.equal(await send('/oauth', { 'x-meetup-key': 'wrong' }, 'GET'), 403);
+    await assert.rejects(api('state'), /invalid access/);
+    assert.ok(await api('version'));
+  } finally {
+    await shutdown();
+    fs.renameSync(config, join(tmp, 'inactive-lan.json'));
+    await launch();
+  }
+});

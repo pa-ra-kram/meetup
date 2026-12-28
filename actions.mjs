@@ -1,6 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { summarySource, extractSummary, ids, people, taskStates, taskOwners } from './core.mjs';
-import { workspacePaths, indexFiles, showPatch, applyPatch, gitReview, runCheck } from './workspace.mjs';
+import {
+  workspacePaths,
+  indexFiles,
+  showPatch,
+  applyPatch,
+  gitReview,
+  runCheck,
+  draftStatus,
+} from './workspace.mjs';
 import { folder } from './tools.mjs';
 import { activeDraft } from './team.mjs';
 export async function actions(
@@ -223,19 +231,32 @@ export async function actions(
   }
   if (action === 'patch') {
     const batch = get('patch/' + message?.id);
+    if (message?.patch?.migrated) {
+      check(!b.confirm && batch && project && batch.project === project.id, 'Migrated changes are read-only.');
+      return { diff: b.statusOnly ? undefined : showPatch(batch), reverse: false };
+    }
     check(
       batch && message?.patch && project?.root === batch.root && project.id === batch.project,
       'Project or proposal changed.',
     );
     const reverse = message.patch.state === 'applied';
+    const active = ['applied', 'pending'].includes(message.patch.state);
 
     if (!b.confirm) {
+      const diff = b.statusOnly ? undefined : showPatch(batch, reverse);
+      // Historical (archived/superseded/undone) proposals can no longer be acted on;
+      // skip the workspace scan so a moved or oversized project can't block viewing the diff.
+      if (!active) return { diff, reverse };
       const report = message.patch.check;
-      const needsCheck =
-        !reverse && !!project.autoCheck && !(report?.ok && report.command === 'verify' && report.snapshot);
-      return { diff: showPatch(batch, reverse), reverse, needsCheck };
+      const { conflict, stale, drifted, snapshot } = draftStatus(project, batch, report, reverse);
+      const needsCheck = !reverse && !!project.autoCheck && !conflict && stale;
+      return {
+        diff, reverse, needsCheck, conflict, drifted: !reverse && drifted,
+        snapshot,
+        verified: !reverse && !conflict && stale === false,
+      };
     }
-    check(['applied', 'pending'].includes(message.patch.state), 'This proposal is no longer active.');
+    check(active, 'This proposal is no longer active.');
     check(b.reverse === reverse, 'Review the current diff first.');
     applyPatch(project, batch, reverse, message.patch.check);
     if (r.draftId === message.id) delete r.draftId;

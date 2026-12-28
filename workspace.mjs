@@ -113,14 +113,46 @@ export function snapshotId(files) {
   for (const name of [...files.keys()].sort()) hash.update(JSON.stringify([name, files.get(name)]));
   return hash.digest('hex');
 }
-export function proposedFiles(base, batch) {
+export function proposedFiles(base, batch, reverse = false) {
   const files = new Map(base);
   for (const change of batch.changes) {
-    if ((files.get(change.name) ?? null) !== change.old)
+    const from = reverse ? change.body : change.old,
+      to = reverse ? change.old : change.body;
+    if ((files.get(change.name) ?? null) !== from)
       throw Error(change.name + ' changed since the checkpoint. No files were written.');
-    files.set(change.name, change.body);
+    files.set(change.name, to);
   }
   return files;
+}
+// Lets the UI warn before Apply, without weakening applyPatch's own authoritative check.
+export function draftStatus(project, batch, report, reverse = false) {
+  const root = folder(project?.root);
+  if (!root || root !== project.root) throw Error('Select the original project folder.');
+  if (reverse) {
+    // Undo only touches the batch's own files, so check those directly instead of
+    // scanning the whole workspace (which can fail on unrelated size/count limits).
+    for (const change of batch.changes) {
+      const path = relativeTarget(root, change.name);
+      const st = fs.lstatSync(path, { throwIfNoEntry: false });
+      const body = !st ? null : st.isFile() && st.nlink === 1 && st.size <= 120000 ? fs.readFileSync(path, 'utf8') : undefined;
+      if (body !== change.body) return { conflict: change.name + ' changed since the checkpoint. No files were written.' };
+    }
+    return { conflict: undefined };
+  }
+  let proposed, conflict;
+  try {
+    proposed = proposedFiles(readTree(root), batch, reverse);
+  } catch (e) {
+    conflict = e.message;
+  }
+  const snapshot = conflict ? undefined : snapshotId(proposed);
+  const verified = !!report?.ok && report.command === 'verify' && !!report.snapshot;
+  return {
+    conflict,
+    snapshot,
+    stale: !conflict && (!verified || report.snapshot !== snapshot),
+    drifted: !conflict && verified && report.snapshot !== snapshot,
+  };
 }
 export function copyProject(project, draft, source) {
   const root = folder(project?.root);
@@ -413,7 +445,7 @@ export async function runCheck(project, batch, command, signal, applied = false,
       if (signal?.aborted) break;
     }
     const ok = runs.length === selected.length && runs.every((r) => r.ok) && !signal?.aborted;
-    if (ok && onVerified) onVerified(join(work.dir, 'dist'));
+    if (ok && onVerified) onVerified(join(work.dir, 'dist'), snapshot);
     return {
       ok,
       snapshot,

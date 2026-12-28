@@ -1512,3 +1512,89 @@ header .secondary svg {
 .updateNotice button {
   background: white;
 }
+
+.historyFilters, .historyHit {
+  display: grid;
+  width: 100%;
+  gap: 6px;
+  padding: 10px;
+  color: #eef6f2;
+  text-align: left;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.historyFilters select, .historyFilters input {
+  min-width: 0;
+  width: 100%;
+  padding: 5px;
+  border-radius: 5px;
+  background: #274b43;
+  color: white;
+}
+.historyFilters button { color: inherit; margin-right: 12px; text-decoration: underline; }
+.historyHit { border-top: 1px solid #3c574f; line-height: 1.4; }
+.historyHit:hover { background: #274b43; }
+.historyHit small, .historyFilters small { color: #bdd1c8; }
+.historyHit mark { background: #f4c883; }
+article.historyMatch { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }
+
+.routineUpdates {
+  margin: 0 0 22px 46px;
+}
+.routineUpdates > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 13px;
+}
+.routineUpdates[open] > summary { margin-bottom: 12px; }
+.runLog summary {
+  font-size: 13px;
+  line-height: 1.6;
+  font-weight: 600;
+}
+.runLog pre { max-height: 24rem; overflow: auto; }
+.checkReport:empty { display: none; }
+.localUpdate { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.localUpdate p { margin: 0; }
+.localUpdate button { justify-self: start; }
+.localUpdate pre { max-height: 18rem; overflow: auto; }
+
+.mcp-source {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+  overflow-wrap: anywhere;
+}
+.mcp-source > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 8px;
+}
+.mcp-source small {
+  display: block;
+  margin-top: 3px;
+}
+
+@supports (field-sizing: content) {
+  .composer textarea {
+    field-sizing: content;
+    min-height: 48px;
+    max-height: 180px;
+    overflow-y: auto;
+  }
+}
+
+.updateShortcut {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  background: #edf6f1;
+  padding: 10px 16px;
+  font-size: 13px;
+}
+.updateShortcut details { min-width: 0; max-width: 100%; }
+.updateShortcut details[open] { width: 100%; max-height: 32vh; overflow: auto; }
+.updateShortcut pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.updateShortcut small { flex: 1 1 240px; }

@@ -1,3 +1,4 @@
+import { eventNotice, geminiStatus } from './account-health.mjs';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { join } from 'node:path';
@@ -21,7 +22,7 @@ function failure(id, details) {
   if (id === 'gemini' && /permission|auto-denied|dangerously-skip-permissions/i.test(details))
     return 'Gemini was denied a tool. Use file tools or attach the relevant source. Shell commands remain disabled.';
   if (/eligibility|verify your account/i.test(details))
-    return 'Google needs verification. Run the Antigravity CLI usage command in Terminal.';
+    return 'Google needs verification. Run the Antigravity CLI usage command in Terminal on the Meetup host.';
   if (/quota|rate.?limit|usage.?limit|429/i.test(details)) return 'Provider usage limit reached. Try later.';
   if (/auth|sign in|log in|login|401|not signed/i.test(details))
     return (
@@ -31,7 +32,7 @@ function failure(id, details) {
         gemini: 'the Antigravity CLI login command',
         chatgpt: 'codex login',
       }[id] +
-      ' in Terminal.'
+      ' in Terminal on the Meetup host.'
     );
   return (
     details.replace(/https?:\/\/\S+|[A-Za-z0-9_=-]{32,}/g, '[redacted]').slice(-350) ||
@@ -187,7 +188,7 @@ export async function run(id, prompt, settings, images, signal, update, runtime 
     const timer = setTimeout(kill, native ? 900000 : 300000);
     signal.addEventListener('abort', kill, { once: true });
     if (signal.aborted) kill();
-    let session;
+    let session, quota;
     let answer = '',
       error = '',
       details = '',
@@ -213,6 +214,7 @@ export async function run(id, prompt, settings, images, signal, update, runtime 
                 : raw.result?.conversation_id || raw.conversation_id;
           if (persistent && typeof key === 'string' && /^[a-zA-Z0-9_-]{8,128}$/.test(key)) session = key;
           if (activity) for (const line of toolActivity(raw, folder)) activity(line);
+          quota = eventNotice(id, raw) || quota;
           const event = decode(id, raw);
           if (event.error) error = String(event.error);
           if (event.usage) usage = event.usage;
@@ -264,7 +266,7 @@ export async function run(id, prompt, settings, images, signal, update, runtime 
         }
         throw Error(failure(id, error || details));
       }
-      return { text: answer, usage, session };
+      return { text: answer, usage, session, quota };
     } finally {
       clearTimeout(timer);
       signal.removeEventListener('abort', kill);
@@ -292,26 +294,24 @@ export async function status() {
         if (id === 'chatgpt')
           return [
             id,
-            /using ChatGPT/i.test(stdout + stderr) ? 'ChatGPT sign-in confirmed' : 'Check ChatGPT sign-in',
+            /using ChatGPT/i.test(stdout + stderr) ? 'ChatGPT signed in. Remaining quota unknown.' : 'Check ChatGPT sign-in',
           ];
         const info = JSON.parse(stdout);
         if (id === 'claude')
           return [
             id,
             info.loggedIn && info.authMethod === 'claude.ai'
-              ? 'Claude subscription signed in'
+              ? 'Claude signed in. Remaining quota unknown.'
               : 'Check Claude subscription sign-in',
           ];
-        const lines = info.response
-          .split('\n')
-          .filter((x) => x.startsWith('Gemini Models'))
-          .map((s) => s.split('\t'));
-        return [
-          id,
-          lines.map(([, limit, remaining]) => limit + ' ' + remaining).join(' / ') || 'Check Google sign-in',
-        ];
-      } catch {
-        return [id, 'Unable to confirm sign-in. Check the CLI.'];
+        return [id, geminiStatus(info.response)];
+      } catch (e) {
+        if (e.code === 'ENOENT') return [id, 'CLI missing on the host.'];
+        const details = String(e.stderr || '') + String(e.stdout || '');
+        if (/quota|rate.?limit|usage.?limit|429/i.test(details))
+          return [id, 'Provider usage limit reached. Try later.'];
+        if (/auth|sign in|log in|login|401/i.test(details)) return [id, failure(id, 'login')];
+        return [id, 'Unable to confirm sign-in. Check the CLI on the host.'];
       }
     }),
   );

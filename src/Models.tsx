@@ -38,7 +38,7 @@ export function ModelRow({
             }
           }}
         >
-          <option value="">{id === 'gemini' ? 'Default - Gemini Neon (Medium)' : 'CLI default'}</option>
+          <option value="">{effort ? 'Provider default' : 'Auto by task'}</option>
           {list.map((m) => (
             <option key={m.id} value={m.id}>
               {m.label}
@@ -72,7 +72,7 @@ export function ModelRow({
         />
       )}
       {current?.info && <small className={current.credits ? 'warning' : ''}>{current.info}</small>}
-      {!list.length && <small>List unavailable. Use the default or enter a custom ID.</small>}
+      {!list.length && <small>List unavailable. Auto falls back to the provider default.</small>}
     </>
   );
 }

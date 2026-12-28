@@ -51,6 +51,10 @@ export function handoff(r, project, past, current, get) {
       : draft
         ? 'The workspace includes the current pending draft. Any Build edits revise that version and still require review.'
         : 'The workspace is a fresh checkout copy. Files may have changed since this patch. Verify the current contents.',
+    last.patch.proposalId
+      ? 'Proposal ' + last.patch.proposalId + ', revision ' + last.patch.revision +
+        ', base ' + last.patch.baseSnapshot + ', drafted source ' + last.patch.sourceSnapshot
+      : '',
     'Latest change by ' + last.by + ' (' + last.patch.state + '). Paths: ' + JSON.stringify(last.patch.files),
     check
       ? (current.sourceId && check.check.snapshot !== current.sourceId

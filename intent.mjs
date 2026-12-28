@@ -354,7 +354,7 @@ export function routingPrompt(user, past, project) {
   const recent = user.blind
     ? []
     : past
-        .filter((m) => !m.note && m.by !== 'tool' && (!m.status || m.status === 'done'))
+        .filter((m) => !m.historical && !m.note && m.by !== 'tool' && (!m.status || m.status === 'done'))
         .slice(-10)
         .map((m) => ({ speaker: m.by, mode: m.access, change: m.patch?.state, text: m.text.slice(-900) }));
   return [

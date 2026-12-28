@@ -1,27 +1,29 @@
 import fs from 'node:fs';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { copyProject, runCheck, workspacePaths, showPatch } from './workspace.mjs';
+import { copyProject, runCheck, snapshotId, workspacePaths, showPatch } from './workspace.mjs';
 import { data } from './providers.mjs';
 
 const manifest = join(data, 'release.json');
 const fingerprint = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const assets = ['app.js', 'app.css', 'index.html', 'icon.svg'];
 
-function inventory(root) {
-  const paths = workspacePaths({ root }).sort();
+function inventory(root, overlay = new Map()) {
+  const paths = [...new Set([...workspacePaths({ root }), ...overlay.keys()])].sort();
   if (!['server.mjs', 'package.json', 'src/app.tsx', 'build.mjs'].every((name) => paths.includes(name)))
     throw Error('Missing required Meetup source. Check the workspace file limits.');
   const entries = Object.fromEntries(
-    paths.map((name) => [name, fingerprint(fs.readFileSync(join(root, name)))]),
+    paths.map((name) => [name, fingerprint(overlay.get(name) ?? fs.readFileSync(join(root, name)))]),
   );
   const lock = join(root, 'package-lock.json');
   if (fs.existsSync(lock)) entries['package-lock.json'] = fingerprint(fs.readFileSync(lock));
   return entries;
 }
 
-export function previewRelease(root) {
-  const files = inventory(root);
+export function previewRelease(root, batch) {
+  // Pin the exact post-apply inventory, including newly created files.
+  const overlay = new Map(batch?.changes.map(c => [c.name, c.body]));
+  const files = inventory(root, overlay);
   const installed = JSON.parse(fs.readFileSync(manifest, 'utf8'));
   if (installed.root !== root || installed.id !== process.env.MEETUP_RELEASE)
     throw Error('Installed version changed. Reload Meetup.');
@@ -35,7 +37,7 @@ export function previewRelease(root) {
       old: Object.hasOwn(installed.files, name)
         ? fs.readFileSync(join(data, 'releases', installed.id, name), 'utf8')
         : null,
-      body: Object.hasOwn(files, name) ? fs.readFileSync(join(root, name), 'utf8') : null,
+      body: Object.hasOwn(files, name) ? overlay.get(name) ?? fs.readFileSync(join(root, name), 'utf8') : null,
     }));
   const blocked = changed.some((name) =>
     ['package.json', 'package-lock.json', 'deploy.mjs', 'launcher.mjs'].includes(name),
@@ -49,7 +51,7 @@ export function previewRelease(root) {
   };
 }
 
-export function stageRelease(root, built, expected) {
+export function stageRelease(root, built, expected, verified) {
   const files = inventory(root);
   if (expected && expected !== fingerprint(JSON.stringify(files)))
     throw Error('Source changed. Review the update again.');
@@ -57,6 +59,8 @@ export function stageRelease(root, built, expected) {
   const path = join(data, 'releases', id);
   const work = copyProject({ root });
   try {
+    if (expected && snapshotId(work.base) !== verified)
+      throw Error('The source checked differs from the update. Review the checkout again.');
     for (const name of work.paths)
       if (files[name] !== fingerprint(fs.readFileSync(join(work.dir, name))))
         throw Error('Source changed during packaging.');
@@ -94,8 +98,8 @@ export async function prepareUpdate(project, revision) {
     throw Error('The checkout changed. Reopen the update preview.');
   if (preview.blocked) throw Error('Installer or dependency changes require a manual installation.');
   let candidate;
-  const result = await runCheck(project, null, 'verify', undefined, false, (built) => {
-    candidate = stageRelease(project.root, built, revision);
+  const result = await runCheck(project, null, 'verify', undefined, false, (built, verified) => {
+    candidate = stageRelease(project.root, built, revision, verified);
   });
   return { result, candidate };
 }
