@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 function portableRecord(id, value, counts) {
   const name = id.replace(/^profile\/[^/]+\//, '');
-  if (name.startsWith('sessions/')) return '{}';
+  if (name === 'providerHealth' || name.startsWith('sessions/')) return '{}';
   if (name === 'connections') {
     counts.connectionsToReconnect += JSON.parse(value).length;
     return '[]';

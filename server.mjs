@@ -1,3 +1,5 @@
+import { preflight } from './preflight.mjs';
+import { limited } from './capacity.mjs';
 import { connectionNotice } from './account-health.mjs';
 import { loadAccess, allowRequest } from './access.mjs';
 import { scanServers } from './mcp-import.mjs';
@@ -287,6 +289,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     return { through, text: extractSummary(old), automatic: true };
   }
   const publicState = () => ({
+    rehearsal: process.env.MEETUP_REHEARSAL === '1',
     settings,
     projects,
     connections: connections.map(c => ({
@@ -443,6 +446,9 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
           runtime,
         );
         if (ctl.signal.aborted) throw Error('Stopped');
+        save('providerHealth', {
+          ...get('providerHealth', {}), [m.by]: { last: now(), notice: result.quota },
+        });
         if (ctx.persistent && (result.session || ctx.resume)) {
           const key = 'sessions/' + r.id;
           save(key, {
@@ -627,6 +633,11 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     activeControllers.delete(r.id);
   }
   function send(r, b) {
+    if (b.requestId !== undefined) {
+      must(typeof b.requestId === 'string' && /^[0-9a-f-]{36}$/.test(b.requestId), 'Invalid request ID.');
+      const original = r.messages.find(m => m.by === 'user' && m.requestId === b.requestId);
+      if (original) return original.receipt;
+    }
     must(!jobs.has(r.id), 'This chat is still responding.');
     checkChoices(b.once || {});
     const choices = {
@@ -720,6 +731,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         files[0]?.name ||
         'Discussion';
     r.updated = now();
+    if (b.requestId) Object.assign(user, {requestId: b.requestId, receipt: {targets: order, access, autoApply}});
     r.messages.push(user);
     persist(r);
     if (order.length) {
@@ -736,6 +748,13 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     const r = rooms.find((x) => x.id === b.room);
     if (action === 'state') return publicState();
     if (action === 'status') return status();
+    if (action === 'providerHealth') {
+      const report = await status();
+      const usage = get('providerHealth', {});
+      return Object.fromEntries(Object.entries(report).map(([id, value]) => [id, {
+        status: value, last: usage[id]?.last, notice: usage[id]?.notice,
+      }]));
+    }
     if (action === 'models') return modelList(b.refresh);
     if (action === 'new') {
       must(!b.project || projects.some((p) => p.id === b.project), 'Project not found.');
@@ -813,6 +832,8 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       notify();
       return p;
     }
+    if (process.env.MEETUP_SERVER === '1' && ['scanMcp', 'importMcp'].includes(action))
+      throw Error('Workstation imports are disabled on the server.');
     if (action === 'scanMcp') return scanServers(readMcp);
     if (action === 'connect' || action === 'importMcp') {
       const importing = action === 'importMcp';
@@ -904,6 +925,14 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         project: b.project,
         archived: !!b.archived,
       });
+      persist(r);
+      return {};
+    }
+    if (action === 'mode') {
+      const project = projectOf(r);
+      must(project?.root && b.workspaceKey === project.workspaceKey, 'Project changed. Reload the chat.');
+      must(['auto','discuss','plan','build'].includes(b.mode) && (b.mode !== 'build' || project.write));
+      r.preference = {mode: b.mode, workspaceKey: project.workspaceKey, project: r.project};
       persist(r);
       return {};
     }
@@ -1085,6 +1114,7 @@ export function start(port = 4317, infer = run, discover = providerModels, readM
   process.umask(0o077);
   fs.mkdirSync(join(data, 'work'), { recursive: true });
   const access = loadAccess(data);
+  if (access) infer = limited(infer, Number(process.env.MEETUP_CONCURRENCY || 2));
   const db = new DatabaseSync(join(data, 'meetup.sqlite'));
   db.exec(
     'PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS records (id TEXT PRIMARY KEY, value TEXT NOT NULL);',
@@ -1157,6 +1187,7 @@ export function start(port = 4317, infer = run, discover = providerModels, readM
       );
       const backup = join(data, 'before-update-' + candidate.id + '.sqlite');
       db.prepare('VACUUM INTO ?').run(backup);
+      if (access) await preflight(data, candidate, backup);
       activateRelease(candidate);
       setTimeout(() => {
         server.stop();
@@ -1169,6 +1200,9 @@ export function start(port = 4317, infer = run, discover = providerModels, readM
     }
   }
   async function dispatch(action, body, id) {
+    if (process.env.MEETUP_REHEARSAL === '1' && !['version','state','chat','search','patch','deployPreview'].includes(action))
+      throw Error('Read-only migration rehearsal. Use the original installation until cutover.');
+    if (process.env.MEETUP_REHEARSAL === '1' && action === 'patch' && body.confirm) throw Error('Read-only rehearsal.');
     if (action === 'version')
       return { release: server.ready ? process.env.MEETUP_RELEASE || '' : '', updating };
     must(

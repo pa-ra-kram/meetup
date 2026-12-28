@@ -13,6 +13,11 @@ export function folder(value) {
   if (!value) return '';
   if (!path.isAbsolute(value)) throw Error('Use an absolute Mac project folder path.');
   const root = fs.realpathSync(value);
+  if (process.env.MEETUP_SERVER === '1') {
+    const parent = process.env.MEETUP_PROJECTS;
+    if (!parent || fs.realpathSync(parent) !== parent || !root.startsWith(parent + '/'))
+      throw Error('Choose a folder inside the server projects directory.');
+  }
   if (
     !fs.statSync(root).isDirectory() ||
     ['/', homedir(), '/Users', '/etc', '/private', '/usr', '/System', '/Library'].includes(root) ||
@@ -128,6 +133,8 @@ export function catalog(project, connections, mode = 'discuss', participant) {
 }
 
 export async function mcp(c, origin, save, params = {}) {
+  if (process.env.MEETUP_SERVER === '1' && (c.link || c.command || !process.env.MEETUP_MCP_URLS?.split(',').includes(c.url)))
+    throw Error('This connection needs approval on the server.');
   const settings = c.link ? await linkedSettings(c.link, params.readMcp) : c;
   let url;
   const client = new Client({ name: 'Meetup', version: '0.1.0' });

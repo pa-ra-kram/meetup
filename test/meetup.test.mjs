@@ -1637,3 +1637,18 @@ test('server enforces proxy access and isolates the owner profile on the wire', 
     await launch();
   }
 });
+
+test('workspace mode and idempotent sends survive a restart', async () => {
+  const {project,send}=await workspaceFixture('trusted');
+  await api('mode',{mode:'plan',workspaceKey:project.workspaceKey});
+  await assert.rejects(api('mode',{mode:'build',workspaceKey:'old'}),/changed/);
+  const requestId='00000000-0000-0000-0000-000000000001';
+  const receipt=await send('@claude Hello',{requestId});
+  await idle();
+  await shutdown();
+  await launch();
+  assert.deepEqual(await send('@claude Hello',{requestId}),receipt);
+  const r=await api('chat');
+  assert.equal(r.preference.mode,'plan');
+  assert.equal(r.messages.length,2);
+});

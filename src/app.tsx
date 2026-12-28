@@ -1,3 +1,5 @@
+import { ProviderHealth } from './ProviderHealth';
+import {post, Avatar, IconButton, extraction, readAttachment} from './chat-ui';
 import { UpdateShortcut } from './UpdateShortcut';
 import { chatRows, checkSummary, hasDrafts, waitForRelease, safeToReload, profileOnReload } from '../presentation.mjs';
 import { Backups, SearchResults } from './History';
@@ -55,6 +57,7 @@ import {
   taskOwners,
 } from '../core.mjs';
 import { ModelRow, type Catalog, type Choices } from './Models';
+import { LanAccount } from './LanAccount';
 import { ProfilePicker } from './Profiles';
 import { modelTask } from '../model-policy.mjs';
 import { composerMode, workspaceMode, needsInterpretation } from '../intent.mjs';
@@ -87,7 +90,7 @@ type Room = {
   draftId?: string;
   decisions?: Obj[];
 };
-type State = { installRoot?: string; settings: Obj; projects: Obj[]; rooms: Room[]; connections: Obj[] };
+type State = { rehearsal?: boolean; installRoot?: string; settings: Obj; projects: Obj[]; rooms: Room[]; connections: Obj[] };
 function ProposalVersion({ patch }: { patch: Obj }) {
   if (!patch.proposalId) return null;
   return (
@@ -108,100 +111,6 @@ const clientNames: Record<string, string> = {
 };
 const providers = ['chatgpt', 'gemini', 'claude'];
 const time = (at: number) => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-async function post(action: string, payload: Obj = {}, profileId = 'default') {
-  const res = await fetch('/api/' + action, {
-    method: 'POST', redirect: 'manual',
-    headers: { 'Content-Type': 'application/json', 'X-Meetup': '1', 'X-Meetup-Profile': profileId },
-    body: JSON.stringify(payload),
-  });
-  if (res.redirected || [401, 403].includes(res.status) ||
-      !res.headers.get('content-type')?.includes('application/json'))
-    throw Error('Meetup access unavailable. Check your network or sign in again in another tab.');
-  const data = await res.json();
-  if (!res.ok) throw Error(data.error);
-  return data;
-}
-function Avatar({ id, name }: { id: string; name?: string }) {
-  return (
-    <span className={'avatar ' + id} aria-hidden="true">
-      {id === 'gemini' ? (
-        <svg viewBox="0 0 32 32">
-          <defs>
-            <linearGradient id="g" x2=".75" y2="1">
-              <stop stopColor="#e34057" />
-              <stop offset=".34" stopColor="#5579f3" />
-              <stop offset=".75" stopColor="#3972f7" />
-              <stop offset="1" stopColor="#68cee3" />
-            </linearGradient>
-          </defs>
-          <path fill="url(#g)" d="M16 0Q18 14 32 16Q18 18 16 32Q14 18 0 16Q14 14 16 0Z" />
-        </svg>
-      ) : id === 'claude' ? (
-        <svg viewBox="0 0 32 32">
-          {Array.from({ length: 13 }, (_, i) => (
-            <path
-              key={i}
-              fill="#d6683c"
-              transform={'rotate(' + (i * 360) / 13 + ' 16 16)'}
-              d={'M14 17 L15 ' + (i % 3 === 0 ? 3 : 1) + ' L17 1 L18 17Z'}
-            />
-          ))}
-        </svg>
-      ) : id === 'chatgpt' ? (
-        <svg viewBox="0 0 32 32">
-          {Array.from({ length: 6 }, (_, i) => (
-            <path
-              key={i}
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.1"
-              strokeLinejoin="round"
-              transform={'rotate(' + i * 60 + ' 16 16)'}
-              d="M11.5 18.6V9.7a6.5 6.5 0 0 1 12.4-2.9L25 9.1 M11.5 13.4l8-4.6"
-            />
-          ))}
-        </svg>
-      ) : id === 'tool' ? (
-        <Plug />
-      ) : (
-        name?.[0]?.toUpperCase() || 'N'
-      )}
-    </span>
-  );
-}
-const IconButton = ({
-  title,
-  children,
-  click,
-  disabled = false,
-}: {
-  title: string;
-  children: React.ReactNode;
-  click: () => void;
-  disabled?: boolean;
-}) => (
-  <button className="icon" title={title} aria-label={title} disabled={disabled} onClick={click}>
-    {children}
-  </button>
-);
-const extraction =
-  'Prepare a profile of me from your available memories, instructions and conversation history. Include my background, experience, projects, preferences, corrections and working practices. Separate confirmed facts from assumptions, flag stale or conflicting information, omit secrets and sensitive client information, and never fill in missing facts.';
-function readAttachment(file: File): Promise<Obj> {
-  if (file.size > 4000000) throw Error('Each attachment must be below 4 MB.');
-  const info = { name: file.name, mime: file.type };
-  if (file.type.startsWith('image/') || file.type === 'application/pdf')
-    return new Promise((ok, fail) => {
-      const reader = new FileReader();
-      reader.onerror = fail;
-      reader.onload = () =>
-        ok({
-          ...info,
-          [file.type.startsWith('image/') ? 'image' : 'text']: String(reader.result).split(',')[1],
-        });
-      reader.readAsDataURL(file);
-    });
-  return file.text().then((text) => ({ ...info, text }));
-}
 function Meetup() {
   // History state belongs to this tab's entry. Fresh visits still show the picker.
   const [id, setId] = useState<string>(() => location.protocol === 'https:' ? 'default' : profileOnReload(history.state));
@@ -229,6 +138,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
   const [paths, setPaths] = useState<string[]>([]),
     [cursor, setCursor] = useState(0),
     [choice, setChoice] = useState(0);
+  const retrySend = useRef<{body:string; id:string} | null>(null);
   const [selectedMode, setSelectedMode] = useState<{ key: string; value: string }>();
   const [access, setAccess] = useState(''),
     [delegation, setDelegation] = useState(false);
@@ -311,7 +221,10 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
         .catch(() => {});
       refresh().catch(fail);
     };
-    stream.onerror = () => K(false);
+    stream.onerror = () => {
+      K(false);
+      if (location.protocol === 'https:') void api('version').catch(() => {});
+    };
     stream.onmessage = () => refresh().catch(fail);
     return () => {
       epoch.current++;
@@ -540,7 +453,9 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
   // Draft overrides (review, retry, edit) expire on send. Only an explicit
   // selector change sets a preference for this browser, profile, chat and workspace.
   const modeKey = JSON.stringify(['meetupMode', profileId, active, project?.id, project?.workspaceKey]);
-  const savedMode = selectedMode?.key === modeKey ? selectedMode.value : localStorage.getItem(modeKey);
+  const pref = (cur as Obj).preference;
+  const savedMode = pref && pref.project === project?.id && pref.workspaceKey === project?.workspaceKey
+    ? pref.mode : selectedMode?.key === modeKey ? selectedMode.value : localStorage.getItem(modeKey);
   const chosen = composerMode(access, savedMode, project);
   const preview = workspaceMode(
     { text: draft, access: chosen, independent, review, blind, quote, mode: mode === 'auto' ? 'team' : mode },
@@ -591,7 +506,10 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     Y(true);
     Z('');
     try {
-      const result = await api('send', extra || payload);
+      const body = JSON.stringify(extra || payload);
+      if (retrySend.current?.body !== body) retrySend.current = {body, id: crypto.randomUUID()};
+      const result = await api('send', {...(extra || payload), requestId: retrySend.current.id});
+      retrySend.current = null;
       reset();
       if (!result.targets.length) setOnce(once);
       follow.current = true;
@@ -922,6 +840,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
             Connections
           </button>
           <button className="row" onClick={() => open('Chat backups')}><Archive />Chat backups</button>
+          <LanAccount />
           <button className="userBar" onClick={() => settingsForm('Profile & memory')}>
             <Avatar id="user" name={settings.name} />
             <span>
@@ -986,6 +905,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
             <MoreHorizontal />
           </IconButton>
         </header>
+        {state.rehearsal && <div className="updateNotice" role="status">Read-only migration preview. Continue chatting on the workstation.</div>}
         {installed && applied && !cur.draftId && !cur.busy && !outdated && !updateStep && (
           <UpdateShortcut key={JSON.stringify([active, project?.workspaceKey, applied.id])}
             load={() => action('deployPreview')} disabled={working || sending}
@@ -1481,6 +1401,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                   title="Keep this choice for this chat. Auto chooses a mode per message."
                   value={chosen}
                   onChange={(e) => {
+                    void api('mode', {room: active, mode: e.target.value, workspaceKey: project.workspaceKey}).then(refresh).catch(fail);
                     localStorage.setItem(modeKey, e.target.value);
                     setSelectedMode({ key: modeKey, value: e.target.value });
                     setAccess('');
@@ -1531,7 +1452,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                 <button
                   title="Send"
                   className="send"
-                  disabled={sending || (!draft.trim() && !files.length)}
+                  disabled={state.rehearsal || sending || (!draft.trim() && !files.length)}
                   onClick={() => send()}
                 >
                   <ArrowUp />
@@ -2429,8 +2350,9 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
               )}
               {modal === 'Connections' && (
                 <>
+                  {!state.rehearsal && <ProviderHealth check={()=>api('providerHealth')}/>}
                   <p>
-                    Add a trusted MCP server. Select it inside a project to expose its tools. Settings and tokens are stored unencrypted on the Meetup host.
+                    Add a trusted MCP server. On a server installation the endpoint must also be approved on the host. Select it inside a project to expose its tools. Settings and tokens are stored unencrypted on the Meetup host.
                   </p>
                   {connections.map((c) => (
                     <div className="row" key={c.id}>
@@ -2461,7 +2383,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                       Complete sign-in in a new tab
                     </a>
                   )}
-                  {profileId === 'default' && (
+                  {profileId === 'default' && location.protocol !== 'https:' && (
                     <>
                       <h3>Link existing servers</h3>
                       <p>
@@ -2520,7 +2442,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                   )}
                   <h3>Add a server</h3>
                   <div className="tabs">
-                    {['Notion', 'GitHub', 'HTTP', 'Local'].map((k) => (
+                    {(location.protocol === 'https:' ? ['Notion', 'GitHub', 'HTTP'] : ['Notion', 'GitHub', 'HTTP', 'Local']).map((k) => (
                       <button
                         key={k}
                         onClick={() =>

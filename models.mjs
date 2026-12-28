@@ -53,7 +53,7 @@ export function parseModels(id, raw) {
 }
 
 const sources = {
-  chatgpt: () => readFile(join(homedir(), '.codex/models_cache.json'), 'utf8'),
+  chatgpt: () => readFile(join(process.env.MEETUP_MODEL_CACHE || join(homedir(), '.codex'), 'models_cache.json'), 'utf8'),
   gemini: () => query('gemini', ['models']),
   // Initialize the CLI protocol without sending a conversation or an inference request.
   claude: () =>

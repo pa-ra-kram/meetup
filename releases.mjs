@@ -40,7 +40,7 @@ export function previewRelease(root, batch) {
       body: Object.hasOwn(files, name) ? overlay.get(name) ?? fs.readFileSync(join(root, name), 'utf8') : null,
     }));
   const blocked = changed.some((name) =>
-    ['package.json', 'package-lock.json', 'deploy.mjs', 'launcher.mjs'].includes(name),
+    ['package.json', 'package-lock.json', 'deploy.mjs', 'launcher.mjs', 'probe.mjs', 'gateway.mjs'].includes(name),
   );
   return {
     changed,

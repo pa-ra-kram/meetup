@@ -22,6 +22,10 @@ try {
     const response = await fetch(base + path, { signal: AbortSignal.timeout(5000) });
     if (!response.ok || !(await response.text()).length) throw Error('Startup check failed');
   }
+  if (process.env.MEETUP_SERVER === '1') {
+    const { probeState } = await import('./probe.mjs');
+    await probeState(home, port);
+  }
   server.ready = true;
 } catch (error) {
   console.error('Meetup startup failed', error.message);

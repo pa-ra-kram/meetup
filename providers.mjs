@@ -24,6 +24,8 @@ function failure(id, details) {
   if (/eligibility|verify your account/i.test(details))
     return 'Google needs verification. Run the Antigravity CLI usage command in Terminal on the Meetup host.';
   if (/quota|rate.?limit|usage.?limit|429/i.test(details)) return 'Provider usage limit reached. Try later.';
+  if (/503|502|504|overloaded|service unavailable|socket hang up|ECONNRESET|ETIMEDOUT/i.test(details))
+    return 'Provider temporarily unavailable. Retry later.';
   if (/auth|sign in|log in|login|401|not signed/i.test(details))
     return (
       'Sign in with ' +
@@ -310,6 +312,9 @@ export async function status() {
         const details = String(e.stderr || '') + String(e.stdout || '');
         if (/quota|rate.?limit|usage.?limit|429/i.test(details))
           return [id, 'Provider usage limit reached. Try later.'];
+        if (/503|502|504|overloaded|service unavailable|ECONNRESET|ETIMEDOUT/i.test(details))
+          return [id, 'Provider temporarily unavailable. Retry later.'];
+        if (/expired|revoked/i.test(details)) return [id, 'Login expired. Reconnect on the host.'];
         if (/auth|sign in|log in|login|401/i.test(details)) return [id, failure(id, 'login')];
         return [id, 'Unable to confirm sign-in. Check the CLI on the host.'];
       }

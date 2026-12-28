@@ -8,7 +8,10 @@ import { join } from 'node:path';
 export function loadAccess(home) {
   const path = join(home, '.lan.json');
   const stat = lstatSync(path, { throwIfNoEntry: false });
-  if (!stat) return null;
+  if (!stat) {
+    if (process.env.MEETUP_SERVER === '1') throw Error('Server access configuration is missing.');
+    return null;
+  }
   if (!stat.isFile() || stat.uid !== process.getuid() || (stat.mode & 0o077) || stat.nlink !== 1)
     throw Error('.lan.json must be a private file owned by the service user.');
   let config;

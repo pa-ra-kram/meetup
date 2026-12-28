@@ -61,3 +61,21 @@ test('staging rejects incomplete work and rolls back its output', () => {
   source.close();
   copy.close();
 });
+
+import {snapshot,restore} from '../snapshot.mjs';
+import fs from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+test('snapshot includes committed WAL records, refuses overwrite and detects damage', t=>{
+  const root=fs.mkdtempSync(join(tmpdir(),'meetup-restore-'));
+  const db=new DatabaseSync(join(root,'meetup.sqlite'));
+  t.after(()=>{db.close();fs.rmSync(root,{recursive:true,force:true})});
+  db.exec("PRAGMA journal_mode=WAL;CREATE TABLE records(id TEXT PRIMARY KEY,value TEXT);INSERT INTO records VALUES ('settings','{}')");
+  const backup=snapshot(root,join(root,'exports'));
+  db.exec("INSERT INTO records VALUES ('projects','[]')");
+  const to=join(root,'restore');
+  assert.equal(restore(backup,to),1);
+  assert.throws(()=>restore(backup,to), /EEXIST/);
+  fs.appendFileSync(join(backup,'meetup.sqlite'),'damage');
+  assert.throws(()=>restore(backup,join(root,'bad')),/Checksum/);
+});
