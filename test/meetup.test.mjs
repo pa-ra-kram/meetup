@@ -1104,6 +1104,7 @@ test('Auto recognises scoped edits while protecting read-only and hypothetical r
   const project = { root, permission: 'trusted', write: true };
   const choose = (text) => workspaceMode({ text, access: 'auto' }, [], project, ['claude']);
   for (const text of [
+    'Fix wing loading in wing.mjs only. Divide mass by area. Throw RangeError for zero. Do not edit tests or package scripts. Edit only wing.mjs. Use file editing tools. Keep your answer short.',
     "Fix the rounding bug. Don't change the layout.",
     'Check the calculation and fix any errors.',
     'Inspect the form, then fix the spacing without touching the styles.',
@@ -1125,6 +1126,9 @@ test('Auto recognises scoped edits while protecting read-only and hypothetical r
     'Review this. "Check and fix the code."',
     'Fix the bug. Do not change anything.',
     "Don't change the layout or fix the math.",
+    'Fix wing.mjs. Do not edit tests or source files.',
+    'Fix wing.mjs. Do not edit tests or fix the bug.',
+    'Fix wing.mjs. Keep the project unchanged. Do not edit tests or package scripts.',
   ])
     assert.notEqual(choose(text).access, 'build', text);
 });

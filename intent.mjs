@@ -137,6 +137,12 @@ function editClauses(text) {
       if (!constraint) return true;
       const target = constraint[1].replace(/[.!]$/, '');
       if (/^(?:anything else|any other files?)$/.test(target)) return false;
+      // Multiple protected artifacts can narrow an edit. Never discard a
+      // second verb ("or fix ...") or a blanket prohibition on source edits.
+      const items = target.split(/ (?:and|or) /);
+      if (items.length > 1 && items.every(item =>
+        /^(?:the )?(?:tests?|test suite|package scripts?|dependencies|styles?|layout|docs|[a-z0-9_-]+\.[a-z0-9]+)$/.test(item)
+      )) return false;
       return /\b(?:anything|any|files?|code|implementation|project|repo|repository|workspace|source|yet|nothing|or|and|until|unless|before|now)\b/.test(
         target,
       );
@@ -169,6 +175,8 @@ function scopedEdit(text) {
       )
     )
       edit = true;
+    else if (edit && /^(?:divide|multiply|throw|return|validate|format|preserve|keep|use)\b/.test(part) &&
+      !/\b(?:instead|only review|unmodified|unchanged|untouched|avoid|no changes|as is)\b|\?/.test(part)) continue;
     else if (!inspect.test(part) && !/^why .+\?$/.test(part)) return false;
   }
   return edit;
