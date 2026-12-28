@@ -38,6 +38,9 @@ export function proxyAccess(config) {
   };
 }
 
+export const validProfile = id => typeof id === 'string' &&
+  (id === 'default' || /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id));
+
 export function allowRequest(access, local, method, url, headers) {
   const origin = access?.origin || local;
   if (url.origin !== origin || url.username || url.password) return false;
@@ -50,9 +53,11 @@ export function allowRequest(access, local, method, url, headers) {
       (method === 'POST' && url.pathname === '/api/version'));
   } else if (!access?.allows(headers)) return false;
   if (access) {
-    if (method === 'POST' && (headers.origin !== origin || headers['x-meetup-profile'] !== 'default' ||
-        ['/api/create-profile', '/api/profiles'].includes(url.pathname))) return false;
-    if (url.pathname === '/events' && url.searchParams.get('profile') !== 'default') return false;
+    const id = headers['x-meetup-profile'];
+    if (!validProfile(id) || (method === 'POST' && headers.origin !== origin)) return false;
+    if (['/api/create-profile', '/api/profiles'].includes(url.pathname) &&
+        (id !== 'default' || headers['x-meetup-directory'] !== '1')) return false;
+    if (url.pathname === '/events' && url.searchParams.get('profile') !== id) return false;
   }
   return (method === 'GET' && url.pathname === '/oauth') ||
     (headers.origin === undefined || headers.origin === origin);

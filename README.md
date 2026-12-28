@@ -42,7 +42,9 @@ The clients used during development were Codex CLI 0.180.0-alpha.5.1, Claude Cod
 
 Choose a profile on startup. **Add profile** creates an empty workspace. **Switch profile** returns to the picker. Each profile has separate chat history, projects, tasks, instructions, memory, model settings, provider sessions and configured MCP connections. Existing data stays with the original profile.
 
-There are no passwords. Anyone who can use this app can select any profile. All profiles share the same Mac account, local filesystem, signed-in CLI accounts and subscription quotas. Use separate OS accounts if you need privacy or access control.
+The default loopback installation lets anyone on the Mac choose any profile. On an HTTPS installation with the separate PIN gateway, select your profile and enter your PIN. **Switch profile** signs out the current browser. In **Profile & memory**, use **Change PIN** to set a new PIN of at least four digits. This signs out your other devices. Only the original profile can add a profile on the server.
+
+The picker displays profile names before sign-in. All profiles share the Mac account, local filesystem, signed-in CLI accounts and subscription quotas. Use separate OS accounts for filesystem isolation.
 
 ## Control who answers
 

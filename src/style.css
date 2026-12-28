@@ -1598,3 +1598,35 @@ article.historyMatch { outline: 2px solid var(--accent); outline-offset: 3px; bo
 .updateShortcut details[open] { width: 100%; max-height: 32vh; overflow: auto; }
 .updateShortcut pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .updateShortcut small { flex: 1 1 240px; }
+
+.profiles {
+  height: 100dvh;
+  overflow: auto;
+  grid-template-columns: minmax(0, 1fr);
+}
+.chooser, .chooser h1, .profileGrid button {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.unlock .field {
+  width: min(240px, 74vw);
+}
+.unlock input {
+  padding: 11px;
+  font-size: 20px;
+  text-align: center;
+  letter-spacing: .28em;
+  border: 1px solid #bacac1;
+  border-radius: 9px;
+}
+.account, .account form {
+  display: grid;
+  gap: 12px;
+}
+.account .pair {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.account [role='alert'] { color: #a33524; }
+.account [role='status'] { color: var(--accent); }
+.fields .account input { font-size: 16px; }

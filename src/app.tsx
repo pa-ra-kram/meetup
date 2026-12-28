@@ -57,7 +57,7 @@ import {
   taskOwners,
 } from '../core.mjs';
 import { ModelRow, type Catalog, type Choices } from './Models';
-import { LanAccount } from './LanAccount';
+import { LanAccount, lan, signOut, lockScreen } from './LanAccount';
 import { ProfilePicker } from './Profiles';
 import { modelTask } from '../model-policy.mjs';
 import { composerMode, workspaceMode, needsInterpretation } from '../intent.mjs';
@@ -113,9 +113,19 @@ const providers = ['chatgpt', 'gemini', 'claude'];
 const time = (at: number) => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 function Meetup() {
   // History state belongs to this tab's entry. Fresh visits still show the picker.
-  const [id, setId] = useState<string>(() => location.protocol === 'https:' ? 'default' : profileOnReload(history.state));
+  const [id, setId] = useState<string>(() => {
+    if (!lan) return profileOnReload(history.state);
+    const nav = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming;
+    return nav?.type === 'reload' ? history.state?.unlocked || '' : '';
+  });
+  useEffect(() => {
+    if (!lan) return;
+    const restore = (event: PageTransitionEvent) => { if (event.persisted) lockScreen(); };
+    window.addEventListener('pageshow', restore);
+    return () => window.removeEventListener('pageshow', restore);
+  }, []);
   function choose(next: string) {
-    history.replaceState({ ...history.state, meetupProfile: next === 'default' ? next : '' }, '');
+    history.replaceState(lan ? { unlocked: next } : { ...history.state, meetupProfile: next === 'default' ? next : '' }, '');
     setId(next);
   }
   return id ? (
@@ -812,7 +822,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
           </>}
         </div>
         <div className="foot">
-          {location.protocol !== 'https:' && <button
+          <button
             className="row"
             disabled={sending || working}
             onClick={() => {
@@ -821,12 +831,13 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                 !window.confirm('Switching profiles discards unsent drafts in this tab. Continue?')
               )
                 return;
-              switchProfile();
+              if (lan) void signOut(profileId);
+              else switchProfile();
             }}
           >
             <UsersRound />
             Switch profile
-          </button>}
+          </button>
           <button className="row" onClick={() => settingsForm('Profile & memory')}>
             <Brain />
             Profile & memory
@@ -840,7 +851,6 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
             Connections
           </button>
           <button className="row" onClick={() => open('Chat backups')}><Archive />Chat backups</button>
-          <LanAccount />
           <button className="userBar" onClick={() => settingsForm('Profile & memory')}>
             <Avatar id="user" name={settings.name} />
             <span>
@@ -2200,6 +2210,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                     All participants receive your approved profile and shared memory. Original exports stay on
                     this Mac unless you explicitly share them.
                   </p>
+                  <LanAccount id={profileId} />
                   {field('name', 'Your name')}
                   <label className="toggle">
                     <input type="checkbox" checked={!!form.developerMode}

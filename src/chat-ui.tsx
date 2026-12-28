@@ -1,3 +1,4 @@
+import { lockScreen } from './LanAccount';
 import React from 'react';
 import { Plug } from 'lucide-react';
 type Obj = Record<string, any>;
@@ -8,7 +9,7 @@ export async function post(action: string, payload: Obj = {}, profileId = 'defau
     headers: { 'Content-Type': 'application/json', 'X-Meetup': '1', 'X-Meetup-Profile': profileId },
     body: JSON.stringify(payload),
   });
-  if (res.status === 401 && location.protocol === 'https:') location.replace('/');
+  if (res.status === 401 && location.protocol === 'https:') lockScreen();
   if (
     res.redirected ||
     [401, 403].includes(res.status) ||

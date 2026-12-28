@@ -1,12 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { gateway } from '../gateway.mjs';
+import { gateway, provision } from '../gateway.mjs';
 import { limited } from '../capacity.mjs';
 import { loadAccess } from '../access.mjs';
 
@@ -44,105 +43,149 @@ test('provider queue honors capacity, cancellation and failed jobs', async () =>
   assert.deepEqual(order, [1, 3, 4]);
 });
 test(
-  'owner sessions survive gateway restart, isolate headers and revoke open streams',
-  { skip: !!process.env.MEETUP_TEST_PORT, timeout: 12000 },
+  'profile sessions enforce PINs on the wire, across tabs and restarts',
+  {
+    skip: !!process.env.MEETUP_TEST_PORT,
+    timeout: 30000,
+  },
   async (t) => {
     const dir = fs.mkdtempSync(join(tmpdir(), 'meetup-gate-'));
     const host = 'chat.example.test',
       origin = 'https://' + host;
-    const server = http
-      .createServer((req, res) => {
-        if (req.url.startsWith('/events')) return res.write('data: hello\n\n');
-        res.end(JSON.stringify(req.headers));
-      })
-      .listen(0, '127.0.0.1');
-    await once(server, 'listening');
+    const config = { origin, owner: 'test', key: 'a'.repeat(64) };
+    const previous = process.env.MEETUP_HOME;
+    process.env.MEETUP_HOME = dir;
+    fs.writeFileSync(join(dir, '.lan.json'), JSON.stringify(config), { mode: 0o600 });
+    const { start } = await import('../server.mjs');
+    const server = start(0);
     let now = 1234,
       proxy;
     t.after(() => {
-      proxy.closeAllConnections();
-      proxy.close();
-      server.closeAllConnections();
-      server.close();
+      proxy?.closeAllConnections();
+      proxy?.close();
+      server.stop();
+      if (previous) process.env.MEETUP_HOME = previous;
+      else delete process.env.MEETUP_HOME;
       fs.rmSync(dir, { recursive: true, force: true });
     });
-    const start = async () => {
+    await once(server, 'listening');
+    const gatewayStart = async () => {
       proxy = gateway(
-        {
-          host,
-          origin,
-          owner: 'test',
-          key: 'a'.repeat(64),
-          passwordHash: createHash('sha256').update('example').digest('hex'),
-          backendPort: server.address().port,
-          lifetime: 30,
-        },
+        { ...config, backendPort: server.address().port, lifetime: 300 },
         dir,
         () => now,
       ).listen(0, '127.0.0.1');
       await once(proxy, 'listening');
     };
-    await start();
-    let cookie = '';
-    function request(path, body, extra = {}) {
-      return new Promise((resolve, reject) => {
+    assert.throws(() => provision(dir, 'default', '123'), /digits/);
+    provision(dir, 'default', '0456');
+    await gatewayStart();
+    let cookie = '',
+      id = 'default';
+    const request = (path, body, extra = {}) =>
+      new Promise((resolve, reject) => {
         const req = http.request(
           {
             hostname: '127.0.0.1',
             port: proxy.address().port,
-            method: body === undefined ? 'GET' : 'POST',
             path,
+            method: body === undefined ? 'GET' : 'POST',
             headers: {
               host,
               origin,
               cookie,
               'x-forwarded-proto': 'https',
-              'content-type': 'application/x-www-form-urlencoded',
-              'x-meetup-profile': 'default',
+              'content-type': 'application/json',
+              'x-meetup': '1',
+              'x-meetup-profile': id,
               ...extra,
             },
           },
-          resolve,
+          (res) => {
+            if (path.startsWith('/events') && res.statusCode === 200) return resolve(res);
+            let raw = '';
+            res.on('data', (chunk) => (raw += chunk));
+            res.on('end', () =>
+              resolve({
+                status: res.statusCode,
+                cookie: res.headers['set-cookie']?.[0],
+                data:
+                  raw && res.headers['content-type']?.includes('application/json') ? JSON.parse(raw) : raw,
+              }),
+            );
+          },
         );
         req.on('error', reject);
-        req.end(body);
+        req.end(body === undefined ? undefined : JSON.stringify(body));
       });
-    }
-    const login = async () => {
-      const res = await request('/login', 'password=example');
-      assert.equal(res.statusCode, 303);
-      const value = res.headers['set-cookie'][0];
-      assert.match(value, /Secure; HttpOnly; SameSite=Lax/);
-      cookie = value.split(';')[0];
-      res.resume();
+    const auth = async (pin, newPin) => {
+      const r = await request(newPin ? '/change-pin' : '/login', { id, pin, newPin });
+      assert.equal(r.status, 200);
+      assert.match(r.cookie, /Secure; HttpOnly; SameSite=Lax/);
+      cookie = r.cookie.split(';')[0];
+      return cookie;
     };
-    assert.equal((await request('/api/state', '{}')).statusCode, 401);
-    assert.equal(
-      (await request('/login', 'password=example', { origin: 'https://other.example.test' })).statusCode,
-      403,
-    );
-    assert.equal((await request('/login', 'password=wrong')).statusCode, 401);
-    await login();
+    const owner = { id, pin: '0456' };
+    assert.equal((await request('/api/state', {})).status, 401);
+    assert.equal((await request('/events?profile=default')).status, 401);
+    assert.equal((await request('/login', owner, { origin: 'https://other.test' })).status, 403);
+    assert.equal((await request('/login', { password: 'example' })).status, 400);
+    assert.equal((await request('/change-pin', { ...owner, newPin: '1111' })).status, 401);
+    const first = await auth(owner.pin);
     proxy.closeAllConnections();
     proxy.close();
     await once(proxy, 'close');
-    await start();
-    assert.equal((await request('/api/state', '{}', { 'x-meetup-profile': 'other' })).statusCode, 403);
-    const result = await request('/api/state', '{}', { 'x-meetup-user': 'spoof', authorization: 'secret' });
-    let body = '';
-    for await (const chunk of result) body += chunk;
-    const headers = JSON.parse(body);
-    assert.equal(headers['x-meetup-user'], 'test');
-    assert.equal(headers.authorization, undefined);
-    assert.equal(headers.cookie, undefined);
+    await gatewayStart();
+    assert.equal((await request('/api/state', {})).status, 200);
+    assert.equal(
+      (await request('/api/create-profile', { name: 'Bypass' }, { 'x-meetup-directory': '1' })).status,
+      403,
+    );
+    assert.equal((await request('/add-profile', { ...owner, name: 'Guest', newPin: '123a' })).status, 400);
+    const added = await request('/add-profile', { ...owner, name: 'Guest', newPin: '9876' });
+    assert.equal(added.status, 200);
+    const guest = added.data.id;
+    const profiles = (await request('/profiles')).data;
+    assert.equal(profiles.length, 2);
+    assert.deepEqual(profiles[1], { id: guest, name: 'Guest' });
+    assert.equal((await request('/api/state', {}, { 'x-meetup-profile': guest })).status, 401);
+    assert.equal((await request('/events?profile=' + guest)).status, 401);
     const stream = await request('/events?profile=default');
     stream.resume();
     const end = once(stream, 'end');
-    assert.equal((await request('/logout', '')).statusCode, 303);
+    cookie = '';
+    await auth(owner.pin);
+    assert.equal((await request('/change-pin', { id, pin: '1111', newPin: '2345' })).status, 401);
+    await auth(owner.pin, '0007');
     await end;
-    assert.equal((await request('/api/state', '{}')).statusCode, 401);
-    await login();
-    now += 31000;
-    assert.equal((await request('/api/state', '{}')).statusCode, 401);
+    assert.equal((await request('/api/state', {}, { cookie: first })).status, 401);
+    assert.equal((await request('/login', owner)).status, 401);
+    const changed = cookie;
+    assert.equal((await request('/api/state', {})).status, 200);
+    cookie = '';
+    id = guest;
+    for (let i = 1; i <= 5; i++)
+      assert.equal((await request('/login', { id, pin: '1111' })).status, i < 5 ? 401 : 429);
+    assert.equal((await request('/login', { id, pin: '9876' })).status, 429);
+    now += 61000;
+    await auth('9876');
+    const state = await request('/api/state', {}, { 'x-meetup-user': 'spoof', 'x-meetup-key': 'fake' });
+    assert.equal(state.data.settings.name, 'Guest');
+    assert.equal((await request('/api/state', {}, { 'x-meetup-profile': 'default' })).status, 401);
+    assert.equal((await request('/api/deployPreview', {})).status, 400);
+    assert.equal(
+      (await request('/add-profile', { id, pin: '9876', name: 'Other', newPin: '6767' })).status,
+      403,
+    );
+    assert.equal((await request('/logout-all', {})).status, 200);
+    assert.equal((await request('/api/state', {})).status, 401);
+    id = 'default';
+    cookie = changed;
+    assert.equal((await request('/api/state', {})).status, 200);
+    assert.equal((await request('/logout', {})).status, 200);
+    assert.equal((await request('/api/state', {})).status, 401);
+    await auth('0007');
+    now += 301000;
+    assert.equal((await request('/api/state', {})).status, 401);
   },
 );

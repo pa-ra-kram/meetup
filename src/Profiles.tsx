@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { account, lan, Pin } from './LanAccount';
 import { Plus, ChevronLeft } from 'lucide-react';
 
 type Profile = { id: string; name: string };
@@ -46,12 +47,11 @@ export function ProfilePicker({
   const [profiles, setProfiles] = useState<Profile[]>();
   const [name, setName] = useState('');
   const [error, setError] = useState('');
+  const [selected, select] = useState<Profile>();
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    post('profiles')
-      .then(setProfiles)
-      .catch((e) => setError(e.message));
+    (lan ? account('profiles') : post('profiles')).then(setProfiles).catch((e) => setError(e.message));
   }, [post]);
   return (
     <section className="profiles">
@@ -60,8 +60,48 @@ export function ProfilePicker({
         Meetup
       </div>
       <div className="chooser">
-        <h1>{adding ? 'New profile' : 'Who is here?'}</h1>
-        {adding ? (
+        <h1>{selected ? selected.name : adding ? 'New profile' : 'Who is here?'}</h1>
+        {selected ? (
+          <form
+            className="unlock"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (busy) return;
+              const form = e.currentTarget;
+              const pin = String(new FormData(form).get('pin'));
+              setBusy(true);
+              setError('');
+              try {
+                const result = await account('login', { id: selected.id, pin });
+                choose(result.id);
+              } catch (err) {
+                form.reset();
+                form.querySelector('input')?.focus();
+                setError((err as Error).message);
+                setBusy(false);
+              }
+            }}
+          >
+            <Portrait index={profiles!.indexOf(selected)} name={selected.name} />
+            <Pin name="pin" label="Enter PIN" focus />
+            <div className="pair">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  select(undefined);
+                  setError('');
+                }}
+              >
+                <ChevronLeft />
+                Back
+              </button>
+              <button className="primary" disabled={busy}>
+                {busy ? 'Checking...' : 'Unlock'}
+              </button>
+            </div>
+          </form>
+        ) : adding ? (
           <form
             onSubmit={async (e) => {
               e.preventDefault();
@@ -107,12 +147,12 @@ export function ProfilePicker({
         ) : (
           <div className="profileGrid">
             {profiles?.map(({ id, name }, i) => (
-              <button key={id} onClick={() => choose(id)}>
+              <button key={id} onClick={() => (lan ? select(profiles[i]) : choose(id))}>
                 <Portrait index={i} name={name} />
                 {name}
               </button>
             ))}
-            {profiles && (
+            {profiles && !lan && (
               <button onClick={() => setAdding(true)}>
                 <span className="addProfile">
                   <Plus />
@@ -128,7 +168,8 @@ export function ProfilePicker({
       <p>
         Each profile has its own chats, projects, settings and memory.
         <br />
-        Anyone on this Mac can switch profiles. Files and provider accounts are shared.
+        {lan ? 'Use your PIN to open your profile.' : 'Anyone on this Mac can switch profiles.'} Files and
+        provider accounts are shared.
       </p>
     </section>
   );

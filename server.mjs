@@ -1261,7 +1261,7 @@ export function start(port = 4317, infer = run, discover = providerModels, readM
       }
       if (req.method === 'GET' && u.pathname === '/oauth') {
         const state = u.searchParams.get('state');
-        const owner = (access ? [profile('default')] : Array.from(profiles.values())).find((p) => p.ownsNonce(state));
+        const owner = (access ? [profile(req.headers['x-meetup-profile'])] : Array.from(profiles.values())).find((p) => p.ownsNonce(state));
         await must(owner, 'Sign-in expired.').oauth(u);
         res.end('Connected. You can close this tab and return to Meetup.');
         return;
