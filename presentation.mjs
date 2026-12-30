@@ -19,6 +19,22 @@ export function chatRows(messages, developer, target) {
   return rows;
 }
 
+// Count all assigned reviewers in the latest round, including anyone who
+// failed before loading the snapshot. A correction may reuse the same bytes.
+export function reviewProgress(user, turns) {
+  if (user.mode !== 'team' || user.access !== 'build' || !user.targets?.length) return;
+  const assigned = new Set(user.targets.slice(1));
+  const start = turns.findLastIndex(m => m.by === user.targets[0]);
+  const snapshot = turns[start]?.patch?.sourceSnapshot;
+  if (!assigned.size || !snapshot) return;
+  const approvals = new Set();
+  for (const m of turns.slice(start + 1)) {
+    if (assigned.has(m.by) && m.role === 'reviewer' && m.snapshot === snapshot &&
+        m.status === 'done' && m.verdict === 'APPROVE') approvals.add(m.by);
+  }
+  return { approved: approvals.size, total: assigned.size };
+}
+
 // Display only. Exit status comes from the runner, never from command output.
 export function checkSummary(check, text) {
   const runs = check.runs || [];

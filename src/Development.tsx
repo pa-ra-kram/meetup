@@ -1,4 +1,5 @@
 import React from 'react';
+import { reviewProgress } from '../presentation.mjs';
 
 type Entry = Record<string, any>;
 const seconds = (ms: number) => (ms / 1000).toFixed(ms < 10000 ? 1 : 0) + 's';
@@ -24,9 +25,7 @@ export function Development({
   const status = run.finished && patch && patch.state !== 'pending' ? patch.state : run.stage;
   const failed = run.finished && ['Interrupted', 'Needs attention'].includes(run.stage);
   const check = patch?.check;
-  const reviewers = turns.filter(
-    (m) => m.role === 'reviewer' && m.snapshot && m.snapshot === patch?.sourceSnapshot,
-  );
+  const reviews = reviewProgress(user, turns);
   return (
     <section className="development" aria-label="Development progress">
       <details>
@@ -40,11 +39,7 @@ export function Development({
           )}
           {patch && <span>{patch.files.length} files</span>}
           {check && <span>{check.ok ? 'Checks passed' : 'Check failed'}</span>}
-          {!!reviewers.length && (
-            <span>
-              {reviewers.filter((m) => m.verdict === 'APPROVE').length}/{reviewers.length} approved
-            </span>
-          )}
+          {reviews && <span>{reviews.approved}/{reviews.total} approved</span>}
           {run.finished && <span>{seconds(run.finished - run.started)}</span>}
         </summary>
         {user.routingMs != null && <p>Auto routing {seconds(user.routingMs)}</p>}

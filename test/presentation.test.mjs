@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chatRows, checkSummary, hasDrafts, waitForRelease, safeToReload, canRestart, profileOnReload } from '../presentation.mjs';
+import { reviewProgress, chatRows, checkSummary, hasDrafts, waitForRelease, safeToReload, canRestart, profileOnReload } from '../presentation.mjs';
 import { defaults, promptFor } from '../core.mjs';
 
 const report = { ok: true, runs: [{ command: 'npm', ok: true }, { command: 'build', ok: true }] };
@@ -113,4 +113,17 @@ test('only a tab previously using the default profile resumes it after restart',
   assert.equal(profileOnReload({ meetupProfile: 'default' }), 'default');
   for (const entry of [null, {}, { meetupProfile: '' }, { meetupProfile: 'family' }])
     assert.equal(profileOnReload(entry), '');
+});
+
+test('progress counts missing reviewers and never carries approvals across rounds', () => {
+  const user = { mode: 'team', access: 'build', targets: ['a', 'b', 'c'] };
+  const draft = { by: 'a', patch: { sourceSnapshot: 'same' } };
+  const approved = { by: 'b', role: 'reviewer', status: 'done', snapshot: 'same', verdict: 'APPROVE' };
+  const all = [draft, approved, { ...approved, by: 'c' }];
+  assert.deepEqual(reviewProgress(user, all), { approved: 2, total: 2 });
+  assert.deepEqual(reviewProgress(user, [...all, draft, approved, { by: 'c', status: 'failed' }]),
+    { approved: 1, total: 2 });
+  assert.deepEqual(reviewProgress(user, [...all, draft, { ...approved, snapshot: 'old' }]),
+    { approved: 0, total: 2 });
+  assert.equal(reviewProgress({ ...user, mode: 'parallel' }, all), undefined);
 });
