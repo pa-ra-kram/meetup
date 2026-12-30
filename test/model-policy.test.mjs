@@ -116,3 +116,9 @@ test('an older failed lookup cannot evict a refreshed catalog', async () => {
   assert.deepEqual(await old, []);
   assert.equal(lookup('claude'), fresh);
 });
+
+test('current task preferences resolve catalog aliases without opting into credits',async()=>{
+ const available=async()=>['gpt-6.3-astra','gpt-6.2-sol','gpt-6-luna'].map(id=>({id}));
+ for(const [task,slug] of [['analysis','gpt-6.3-astra'],['implementation','gpt-6.2-sol'],['routine','gpt-6-luna']])
+  assert.equal((await taskChoices('chatgpt',task,defaults,available)).models.chatgpt,slug);
+});

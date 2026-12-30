@@ -298,6 +298,22 @@ export function workspaceMode(message, history, project, targets) {
     if (proposed) access = 'build';
     if (access === 'build' && !project.write) access = 'plan';
   }
+  if (automatic && project?.workspaceKey && targets.length===1 && !message.blind && !message.quote &&
+      !message.review && !message.independent) {
+    const last=history.findLast(m=>m.by==='user');
+    if (last?.workspaceKey===project.workspaceKey && !last.note && !last.independent && !last.blind &&
+        last.targets?.[0]===targets[0] && ['build','plan'].includes(last.access)) {
+      const replies=history.filter(m=>m.parent===last.id);
+      if (replies.length && replies.every(m=>m.status==='done' && !m.request && !m.warning)) {
+        if (/^(?:applied|done|next\?|what next\??|status\??)[.!]*$/.test(text)) access='plan';
+        else if (/^(?:next|continue|keep going|go ahead,? start building|start|proceed|go ahead,? do)[.!]*$/.test(text) &&
+          (last.access==='build' || /\b(?:implement|build|fix|add|next step|next milestone)\b/i.test(replies[0].text))) {
+          access=project.write?'build':'plan';
+          proposed=true;
+        }
+      }
+    }
+  }
   const priorChange = !message.blind && !message.independent && history.findLast((m) => m.patch);
   if (
     automatic &&

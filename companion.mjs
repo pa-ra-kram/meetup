@@ -3,9 +3,11 @@
 import fs from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createHash } from 'node:crypto';
+import { createHash,randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { artifact, pauseForInstall } from './companion-update.mjs';
+import { status } from './providers.mjs';
+import { modelList,providerModels } from './models.mjs';
 import { verifyEdit } from './team.mjs';
 import { macGit } from './companion-git.mjs';
 import { inventory, monitor, taskCapacity } from './companion-health.mjs';
@@ -39,6 +41,9 @@ export function sharesFor(config) {
 }
 
 const activeRoots = new Map();
+// Session IDs never cross the bridge. Handles are bound to the approved
+// workspace and task, and expire with this process.
+const epoch=randomUUID(), sessions=new Map();
 export async function execute(config, job, signal, progress, infer = run) {
   const key = job.root;
   const syncing = ['gitFetch', 'gitAdvance', 'gitFiles', 'gitPreview', 'gitCommit', 'gitRecover', 'gitPush'].includes(job.op);
@@ -83,6 +88,8 @@ async function executeJob(config, job, signal, progress, infer) {
       throw Error('Mac proposal unavailable. Generate a new change.');
     batch = { ...args.batch, root: project.root };
   }
+  if (op==='accountStatus') return status();
+  if (op==='models') return modelList(!!args.refresh);
   if (op === 'inventory') return workspacePaths(project);
   if (op === 'refs') return referenced(project, args.text, batch);
   if (op === 'gitReview') return gitReview(project);
@@ -130,9 +137,15 @@ async function executeJob(config, job, signal, progress, infer) {
   if (op !== 'turn' && op !== 'prepare') throw Error('Unknown Mac operation.');
   if(op==='prepare'){
     const files = proposedFiles(readTree(project.root),batch || {changes:[]});
-    return {snapshot:snapshotId(files),paths:[...files.keys()]};
+    return {epoch,snapshot:snapshotId(files),paths:[...files.keys()],
+      catalog: ['chatgpt','gemini','claude'].includes(args.discover)?await providerModels(args.discover):undefined};
   }
-  const work = copyProject(project, batch);
+  const slot=args.persistent && [root,id,args.persistent,args.by,args.mode,args.model,args.effort];
+  const prior=args.resume && sessions.get(args.resume);
+  if(args.resume && (!slot || !prior || prior.binding!==JSON.stringify(slot) || prior.source!==args.snapshot))
+    throw Error('Mac session expired. Start a fresh turn.');
+  if(prior) sessions.delete(args.resume);
+  const work = copyProject(project, batch,undefined,slot);
   try {
     const snapshot = snapshotId(work.initial);
 
@@ -144,24 +157,36 @@ async function executeJob(config, job, signal, progress, infer) {
       if (value && (typeof value !== 'string' || !/^[a-z0-9][a-z0-9._:/\[\]-]{0,127}$/i.test(value)))
         throw Error('Invalid Mac model selection.');
     const result = await infer(args.by, args.prompt, choices, args.images, signal, (text) => progress(text), {
-      mode: args.mode,
+      mode: args.mode, persistent:args.persistent, resume:prior?.session,
       dir: work.dir,
       hasChanges: () => work.changed(),
       delegation: false,
       activity: (line) => progress(undefined, line),
     });
     signal.throwIfAborted();
-    if (args.mode === 'plan') return { result };
+    function remember(source) {
+      const session = result.session || prior?.session;
+      delete result.session;
+      if(slot && session && !result.warning) {
+        const handle=randomUUID();
+        sessions.set(handle,{binding:JSON.stringify(slot),source,session});
+        if(sessions.size>256) sessions.delete(sessions.keys().next().value);
+        result.session=handle;
+      }
+    }
+    if (args.mode === 'plan') {remember(snapshot); return {result};}
     const patch = { ...work.changes(), root, project: id };
     if (patch.changes.length) {
       fs.mkdirSync(receipts, { recursive: true, mode: 0o700 });
       fs.writeFileSync(receipt(patch), '', { mode: 0o600 });
     }
+    const sourceSnapshot=snapshotId(proposedFiles(work.base,patch));
+    remember(sourceSnapshot);
     return {
       result,
       patch,
       baseSnapshot: snapshotId(work.base),
-      sourceSnapshot: snapshotId(proposedFiles(work.base, patch)),
+      sourceSnapshot,
     };
   } finally {
     work.clean();

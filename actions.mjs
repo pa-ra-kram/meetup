@@ -164,10 +164,12 @@ export async function actions(
   }
   if (action === 'preferences') {
     r.continueLast = b.continueLast !== false;
+    if (r.devSessions!==!!b.devSessions || r.persistent!==!!b.persistent) save('sessions/'+r.id,{});
+    r.devSessions = !!b.devSessions;
     r.persistent = !!b.persistent;
     r.autoCompact = b.autoCompact !== false;
     r.budget = Math.max(8000, Math.min(85000, Number(b.budget) || 70000));
-    if (!r.persistent || b.reset) save('sessions/' + r.id, {});
+    if ((!r.persistent && !r.devSessions) || b.reset) save('sessions/' + r.id, {});
     persist(r);
     return {};
   }

@@ -130,6 +130,13 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
   const jobs = new Map(),
     watchers = new Set();
   const notify = () => watchers.forEach((r) => r.write('data: update\n\n'));
+  function streamProgress(r,m) {
+    const event = 'event: progress\ndata: '+JSON.stringify({room:r.id,id:m.id,text:m.text,activity:m.activity,model:m.model,execution:m.execution})+'\n\n';
+    for(const client of watchers){
+      if(!client.meetupRoom) client.write('data: update\n\n');
+      else if(client.meetupRoom===r.id && client.writableLength<262144) client.write(event);
+    }
+  }
   const persist = (r) => {
     index.persist(r, () => save('room/' + r.id, r));
     notify();
@@ -213,16 +220,15 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     }
     const tools = availableTools(project, mode, id, current);
     const mayResume =
-      r.persistent &&
+      (mode==='discuss' ? r.persistent : r.devSessions && !!current.sourceId && !current.role && !current.delegation && !current.quote && current.targets?.length===1) &&
       !current.blind &&
-      mode === 'discuss' &&
       !current.independent &&
       !(current.targets?.length > 1 && current.mode !== 'sequential');
     const previous = mayResume ? get('sessions/' + r.id, {})[id] : null;
     const key = createHash('sha256')
       .update(
         JSON.stringify([
-          settings.rules,
+          mode, current.deviceEpoch, settings.rules,
           settings.name,
           settings.profile,
           settings.memory,
@@ -237,7 +243,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         ]),
       )
       .digest('hex');
-    const index = previous?.key === key ? past.findIndex((m) => m.id === previous.cursor) : -1;
+    const index = previous?.key === key && previous.source===current.sourceId ? past.findIndex((m) => m.id === previous.cursor) : -1;
     const resume = index >= 0 ? previous.session : undefined;
     const history = resume ? past.slice(index + 1) : current.blind ? past : compactView(r, past);
     const prompt = promptFor(
@@ -398,10 +404,10 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         m.access = current.access;
         m.role = role;
         const task = modelTask(current.access, current.text, role);
-        const { choices, reason } = await modelDecision(m.by, task, defaultsForTurn, discover);
+
         if (ctl.signal.aborted) throw Error('Stopped');
         m.modelTask = task;
-        m.modelReason = reason;
+
         const draft = activeDraft(r, project, current, get);
         if (draft) {
           current.autoApply = false;
@@ -411,14 +417,16 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
           const frozen = role === 'reviewer' && reviewFiles;
           if (isMac(project.root)) {
             m.execution = 'Mac';
-            workspace = await mac(project, 'prepare', { batch:draft?.batch }, ctl.signal);
+            workspace = await mac(project, 'prepare', { batch:draft?.batch,
+              discover: defaultsForTurn.models[m.by] || defaultsForTurn.effort[m.by] ? undefined : m.by }, ctl.signal);
             current.sourceId = workspace.snapshot;
+            current.deviceEpoch = workspace.epoch;
             if (frozen && reviewFiles !== current.sourceId)
               throw Error('Mac files changed since implementation. Request a fresh review.');
           } else {
             workspace = frozen
               ? copyProject(project, undefined, reviewFiles)
-              : copyProject(project, draft?.batch);
+              : copyProject(project, draft?.batch, undefined, r.devSessions ? [prefix,r.id,m.by,current.access] : undefined);
             current.sourceId = snapshotId(workspace.initial);
           }
           if (frozen) {
@@ -432,6 +440,10 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         }
         if (revisionOf && (current.sourceId!==revisionOf.patch.sourceSnapshot || !draft))
           throw Error('Workspace changed since review. Inspect the saved draft.');
+        const { choices, reason } = await modelDecision(m.by, task, defaultsForTurn,
+          m.execution==='Mac' ? async()=>workspace.catalog || [] : discover);
+        ctl.signal.throwIfAborted();
+        m.modelReason=reason;
         const ctx = context(m.by, r, prior, current, choices, workspace?.paths);
         // A cancelled or failed turn can leave a partial transcript in the CLI.
         if (ctx.resume) {
@@ -447,7 +459,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
           m.activity ??= [];
           if (m.activity.length < 150 && m.activity.at(-1) !== text) {
             m.activity.push(text);
-            notify();
+            streamProgress(r,m);
           }
         };
         if (current.access !== 'discuss') {
@@ -484,9 +496,10 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
           remoteResult = await mac(project, 'turn', {
             batch: draft?.batch, snapshot: current.sourceId, by: m.by, prompt, images, mode: current.access,
             model: selectedModel(m.by, choices), effort: m.effort,
+            persistent:ctx.persistent, resume:ctx.resume,
           }, ctl.signal, (text, line) => {
             if (line) activity(line);
-            if (typeof text === 'string') { m.text = text; notify(); }
+            if (typeof text === 'string') { m.text = text; streamProgress(r,m); }
           });
           result = remoteResult.result;
         } else result = await infer(
@@ -499,17 +512,18 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
             m.text = s;
             if (now() - tick > 120) {
               tick = now();
-              notify();
+              streamProgress(r,m);
             }
           },
           runtime,
         );
         m.providerMs=now()-m.providerAt;
         if (ctl.signal.aborted) throw Error('Stopped');
-        save('providerHealth', {
-          ...get('providerHealth', {}), [m.by]: { last: now(), notice: result.quota },
+        const providerStore=m.execution==='Mac'?'macProviderHealth':'providerHealth';
+        save(providerStore, {
+          ...get(providerStore, {}), [m.by]: { last: now(), notice: result.quota },
         });
-        if (ctx.persistent && (result.session || ctx.resume)) {
+        if (ctx.persistent && current.access==='discuss' && (result.session || ctx.resume)) {
           const key = 'sessions/' + r.id;
           save(key, {
             ...get(key, {}),
@@ -643,6 +657,12 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
             if (batch.needsReview) m.warning = batch.needsReview;
             activity('No eligible text changes');
           }
+        }
+        if(ctx.persistent && current.access!=='discuss' && !m.warning && !result.warning &&
+           !m.patch?.check?.repairAttempted && (result.session || ctx.resume)){
+          const name='sessions/'+r.id;
+          save(name,{...get(name,{}),[m.by]:{key:ctx.key,cursor:m.id,session:result.session || ctx.resume,
+            source:m.patch?.sourceSnapshot || current.sourceId}});
         }
         Object.assign(m, { text: result.text, usage: result.usage, quota: result.quota, status: 'done' });
         m.taskSuggestion = taskSuggestion(m.text, projectOf(r));
@@ -874,13 +894,15 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     }
     if (action === 'status') return status();
     if (action === 'providerHealth') {
-      const report = await status();
-      const usage = get('providerHealth', {});
+      const device=b.device==='mac' && isMac(projectOf(r)?.root);
+      const report = device ? await mac(projectOf(r),'accountStatus',{}) : await status();
+      const usage = get(device?'macProviderHealth':'providerHealth', {});
       return Object.fromEntries(Object.entries(report).map(([id, value]) => [id, {
         status: value, last: usage[id]?.last, notice: usage[id]?.notice,
       }]));
     }
-    if (action === 'models') return modelList(b.refresh);
+    if (action === 'models') return b.device==='mac' && isMac(projectOf(r)?.root)
+      ? mac(projectOf(r),'models',{refresh:!!b.refresh}) : modelList(b.refresh);
     if (action === 'new') {
       must(!b.project || projects.some((p) => p.id === b.project), 'Project not found.');
       const n = room(b.project || '');
@@ -1483,6 +1505,7 @@ export function start(port = 4317, infer = run, discover = providerModels, readM
         res.write(': connected\n\n');
         const heartbeat = setInterval(() => res.write(': keepalive\n\n'), 25000);
         res.on('close', () => clearInterval(heartbeat));
+        res.meetupRoom=u.searchParams.get('room');
         watchers.add(res);
         res.on('close', () => watchers.delete(res));
         return;

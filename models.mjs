@@ -23,6 +23,7 @@ export function parseModels(id, raw) {
       .map((m) => ({
         id: m.slug,
         label: m.display_name || m.slug,
+        ...(/requires usage credits/i.test(m.description) ? {credits:true} : {}),
         efforts: m.supported_reasoning_levels?.map((l) => l.effort) || [],
       }));
   if (id === 'gemini')

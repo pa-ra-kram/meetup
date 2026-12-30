@@ -90,6 +90,7 @@ type Room = {
   autoCompact?: boolean;
   budget?: number;
   persistent?: boolean;
+  devSessions?: boolean;
   compact?: Obj;
   parentRoom?: string;
   draftId?: string;
@@ -163,7 +164,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
   async function loadModels(refresh = false) {
     setLoadingModels(true);
     try {
-      setCatalog(await api('models', { refresh }));
+      setCatalog(await api('models', { refresh,room:active,device:project?.root?.startsWith('mac:')?'mac':'server' }));
     } catch (e) {
       fail(e as Error);
     } finally {
@@ -224,7 +225,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
   useEffect(() => {
     setPaths([]);
     refresh().catch(fail);
-    const stream = new EventSource('/events?profile=' + encodeURIComponent(profileId));
+    const stream = new EventSource('/events?profile=' + encodeURIComponent(profileId)+'&room='+encodeURIComponent(active));
     stream.onopen = () => {
       K(true);
       api('version')
@@ -240,9 +241,18 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
       K(false);
       if (location.protocol === 'https:') void api('version').catch(() => {});
     };
-    stream.onmessage = () => refresh().catch(fail);
+    let timer: number|undefined;
+    stream.onmessage = () => {
+      if(timer===undefined) timer=window.setTimeout(()=>{timer=undefined;refresh().catch(fail)},60);
+    };
+    stream.addEventListener('progress',event=>{
+      const {room:id,id:message,...patch}=JSON.parse(event.data);
+      R(old=>old?.id!==id || !old?.busy ? old : {...old,messages:old.messages.map(m=>
+        m.id===message && ['running','pending'].includes(m.status)?{...m,...patch,status:'running'}:m)});
+    });
     return () => {
       epoch.current++;
+      window.clearTimeout(timer);
       stream.close();
     };
   }, [active]);
@@ -447,7 +457,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     open('Conversation', {
       autoCompact: cur.autoCompact !== false,
       continueLast: cur.continueLast !== false,
-      persistent: !!cur.persistent,
+      persistent: !!cur.persistent, devSessions:!!cur.devSessions,
       budget: cur.budget || 70000,
     });
 
@@ -1849,7 +1859,11 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                     Each CLI may retain history outside Meetup. New models, changed context, branches and
                     blind questions start fresh.
                   </p>
-                  {form.persistent && (
+                  {project?.root && <label className="toggle">
+                    <input type="checkbox" checked={!!form.devSessions} onChange={e=>editField('devSessions',e.target.checked)}/>
+                    Resume single-participant Plan and Build sessions when files and permissions still match. CLI history may remain on the execution device.
+                  </label>}
+                  {(form.persistent || form.devSessions) && (
                     <label className="toggle">
                       <input
                         type="checkbox"
@@ -2336,6 +2350,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                       editField('urlToOpen', result.url);
                     })} />}
                   {!state.rehearsal && <ProviderHealth check={()=>api('providerHealth')}/>}
+                {!state.rehearsal && project?.root?.startsWith('mac:') && <ProviderHealth device="Mac" check={()=>action('providerHealth',{device:'mac'})}/>}
                   <p>
                     Add a trusted MCP server. On a server installation the endpoint must also be approved on the host. Select it inside a project to expose its tools. Settings and tokens are stored unencrypted on the Meetup host.
                   </p>

@@ -7,14 +7,14 @@ const login: Record<string, string> = {
   gemini: 'agy login',
 };
 type Report = Record<string, { status: string; last?: number; notice?: string }>;
-export function ProviderHealth({ check }: { check: () => Promise<Report> }) {
+export function ProviderHealth({ check,device='Server' }: { device?:string; check: () => Promise<Report> }) {
   const [data, setData] = useState<Report>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [help, setHelp] = useState('');
   return (
     <section>
-      <h3>Providers and usage</h3>
+      <h3>{device} providers and usage</h3>
       {Object.entries(clients).map(([id, label]) => {
         const entry = data?.[id];
         return (

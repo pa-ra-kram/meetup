@@ -1695,3 +1695,24 @@ test('one correction and second review are bounded even on persistent dissent',h
  assert.equal(c.messages.filter(m=>m.verdict==='CHANGES_REQUIRED').length,2);
  assert.equal(fs.readFileSync(file,'utf8'),'Original');
 });
+
+test('native sessions resume only with the same source, mode and workspace',async()=>{
+  const {send,file}=await workspaceFixture('review');
+  await api('preferences',{devSessions:true});
+  await send('@claude Inspect note.txt');
+  await idle();
+  const first=calls.at(-1).runtime;
+  assert.ok(first.persistent);
+  await send('@claude Inspect the same note again');
+  await idle();
+  assert.equal(calls.at(-1).runtime.resume,'fixture-123');
+  assert.equal(calls.at(-1).runtime.dir,first.dir);
+  fs.writeFileSync(file,'external');
+  await send('@claude Inspect note.txt');
+  await idle();
+  assert.equal(calls.at(-1).runtime.resume,undefined);
+  await send('@claude Fix note.txt');
+  await idle();
+  assert.equal(calls.at(-1).runtime.resume,undefined);
+  assert.equal(fs.existsSync(first.dir),false);
+});

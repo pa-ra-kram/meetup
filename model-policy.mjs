@@ -23,8 +23,8 @@ export function modelTask(access, text, role = '') {
 
 const families = {
   chatgpt: {
-    economy: [/^gpt-[\d.]+-(?:codex-)?mini$/i, /^codex-mini(?:-latest)?$/i],
-    analysis: [/^gpt-[\d.]+$/i, /^gpt-[\d.]+-codex$/i],
+    economy: [/^gpt-[\d.]+-(?:codex-)?mini$/i, /^codex-mini(?:-latest)?$/i, /^gpt-[\d.]+-luna$/i, /^gpt-[\d.]+-(?:sol|terra|astra)$/i],
+    analysis: [/^gpt-[\d.]+$/i, /^gpt-[\d.]+-codex$/i, /^gpt-[\d.]+-(?:astra|sol|terra|luna)$/i],
   },
   claude: {
     economy: [/\bhaiku\b/i, /\bsonnet\b/i],
@@ -54,7 +54,12 @@ export async function modelDecision(id, task, choices, discover) {
   const list = catalog.filter(
     (m) => typeof m?.id === 'string' && !m.credits && /^[a-z0-9][a-z0-9._-]{0,127}$/i.test(m.id),
   );
-  for (const pattern of families[id][analysis ? 'analysis' : 'economy']) {
+  const patterns = families[id][analysis ? 'analysis' : 'economy'];
+  // On catalogs without mini models use the advertised general-purpose family
+  // for implementation. Keep routine turns on the smaller family if present.
+  const preferred = id==='chatgpt' && task==='implementation' ?
+    [...patterns.slice(0,2), /^gpt-[\d.]+-sol$/i, ...patterns.slice(2)] : patterns;
+  for (const pattern of preferred) {
     const match = list.find((m) => pattern.test(m.id));
     if (!match) continue;
     const level = analysis ? 'high' : task === 'implementation' ? 'medium' : 'low';

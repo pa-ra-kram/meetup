@@ -154,11 +154,16 @@ export function draftStatus(project, batch, report, reverse = false) {
     drifted: !conflict && verified && report.snapshot !== snapshot,
   };
 }
-export function copyProject(project, draft, source) {
+const instance=randomUUID();
+export function copyProject(project, draft, source, slot) {
   const root = folder(project?.root);
   if (!root || root !== project.root) throw Error('Choose the original project folder first.');
   const before = source ?? readTree(root);
-  const dir = fs.realpathSync(fs.mkdtempSync(join(data, 'work/project-')));
+  // Same absolute path for CLI resume, freshly populated on every turn.
+  // Never adopt or remove a pre-existing directory.
+  const stable=slot && join(data,'work','slot-'+createHash('sha256').update(JSON.stringify([instance,root,slot])).digest('hex'));
+  if(stable) fs.mkdirSync(stable,{mode:0o700});
+  const dir=fs.realpathSync(stable || fs.mkdtempSync(join(data,'work/project-')));
   const clean = () => fs.rmSync(dir, { recursive: true, force: true });
   try {
     for (const [name, body] of before) {

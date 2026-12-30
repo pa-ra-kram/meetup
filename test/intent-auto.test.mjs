@@ -42,3 +42,15 @@ test('Auto prompts distinguish turn access from the composer setting', () => {
     assert.doesNotMatch(prompt, /ask for Build/);
   }
 });
+
+test('short project continuations skip inference and never imply approval',()=>{
+ const history=[{by:'user',workspaceKey:project.workspaceKey,targets,id:'a',access:'build',text:'Fix the counter'},{by:'chatgpt',parent:'a',status:'done',text:'Implemented'}];
+ for(const [text,mode] of [['Next','build'],['Continue','build'],['Applied','plan'],['Done','plan'],['Next?','plan']]){
+  const message={access:'auto',text};
+  const choice=workspaceMode(message,history,project,targets);
+  assert.equal(choice.access,mode);
+  assert.equal(choice.autoApply,false);
+  assert.equal(needsInterpretation(message,choice,project,targets),false);
+ }
+ assert.notEqual(workspaceMode({access:'auto',text:'Next'},history,{...project,workspaceKey:'other'},targets).access,'build');
+});
