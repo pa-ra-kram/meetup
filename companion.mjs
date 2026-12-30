@@ -5,9 +5,13 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { data, run } from './providers.mjs';
+import { artifact, pauseForInstall } from './companion-update.mjs';
+import { macGit } from './companion-git.mjs';
+import { inventory, monitor, taskCapacity } from './companion-health.mjs';
+import { bins, data, run } from './providers.mjs';
 import { validShare } from './bridge.mjs';
-import { fileAction, folder, mcp } from './tools.mjs';
+import { localMcp } from './companion-mcp.mjs';
+import { allowed, fileAction, folder, mcp } from './tools.mjs';
 import {
   applyPatch,
   copyProject,
@@ -20,30 +24,34 @@ import {
   workspacePaths,
 } from './workspace.mjs';
 
-const cadReads = ['list_documents', 'get_objects', 'get_object'];
+const session = (connection, signal, inspect) =>
+  mcp(connection, '', () => {}, { signal, inspect });
+
 export async function cadCatalog(config) {
   if (!config.freecad) return [];
-  const c = { name: 'freecad', command: config.freecad, args: [] };
-  await mcp(c, '', () => {});
-  return c.tools
-    .filter((t) => cadReads.includes(t.name))
-    .map((t) => ({
-      name: t.name,
-      inputSchema: t.inputSchema,
-      annotations: { readOnlyHint: true },
-      description: 'Read FreeCAD on the paired Mac. Text only. ' + (t.description || '').slice(0, 225),
-    }));
+  return localMcp('freecad', config, session);
 }
 
 export function sharesFor(config) {
-  return Object.entries(config.shares).map(([name, share]) => {
-    if (!validShare(name) || !share.path || folder(share.path) !== share.path)
-      throw Error('Invalid local folder: ' + name);
-    return { name, write: share.write === true, freecad: share.freecad === true };
-  });
+  return inventory(config, folder, validShare).shares;
 }
 
+const activeRoots = new Map();
 export async function execute(config, job, signal, progress, infer = run) {
+  const key = job.root;
+  const syncing = ['gitFetch', 'gitAdvance', 'gitFiles', 'gitPreview', 'gitCommit', 'gitPush'].includes(job.op);
+  const state = activeRoots.get(key) || { count: 0, syncing };
+  if (state.count && (syncing || state.syncing)) throw Error('Mac folder busy. Refresh and try again.');
+  state.count++;
+  activeRoots.set(key, state);
+  try {
+    return await executeJob(config, job, signal, progress, infer);
+  } finally {
+    if (!--state.count) activeRoots.delete(key);
+  }
+}
+
+async function executeJob(config, job, signal, progress, infer) {
   const { op, root, args, project: id } = job;
   const name = root.slice(4);
   if (root !== 'mac:' + name || !validShare(name) || !Object.hasOwn(config.shares, name))
@@ -51,9 +59,11 @@ export async function execute(config, job, signal, progress, infer = run) {
   const share = config.shares[name];
   if (!share.path || folder(share.path) !== share.path) throw Error('Mac folder moved.');
   const project = { id, root: share.path, write: share.write === true && job.write === true };
-  if (!project.write && (['apply', 'check', 'cad'].includes(op) || args.mode === 'build'))
+  if (!project.write && (['apply', 'check', 'gitFetch', 'gitAdvance', 'gitFiles', 'gitPreview', 'gitCommit', 'gitPush'].includes(op) || args.mode === 'build'))
     throw Error('This Mac folder is read only.');
   signal.throwIfAborted();
+  if (['gitStatus', 'gitFetch', 'gitAdvance', 'gitFiles', 'gitPreview', 'gitCommit', 'gitPush'].includes(op))
+    return macGit(project, share.gitSync, op, args, signal, share.gitPublish, workspacePaths);
 
   // Only workstation-produced patches may become drafts or be written back.
   // Receipts are bound to the local checkout, project and exact edit bytes.
@@ -90,14 +100,8 @@ export async function execute(config, job, signal, progress, infer = run) {
       .slice(0, 500)
       .join('\n');
   }
-  if (op === 'cad' && config.freecad && share.freecad === true && cadReads.includes(args.name)) {
-    const fields =
-      args.name === 'list_documents' ? {} : { doc_name: args.input.doc_name, include_screenshot: false };
-    if (args.name === 'get_object') fields.obj_name = args.input.obj_name;
-    return mcp({ name: 'freecad', command: config.freecad, args: [] }, '', () => {}, {
-      request: { tool: 'freecad.' + args.name, args: fields },
-    });
-  }
+  if (op === 'scopedCad' || op === 'cad')
+    return localMcp('freecad', config, session, { share, args, signal, allowed });
   if (op === 'status' && batch) return draftStatus(project, batch, args.report, args.reverse);
   if (op === 'apply' && batch) {
     applyPatch(project, batch, args.reverse === true);
@@ -141,16 +145,10 @@ export async function execute(config, job, signal, progress, infer = run) {
   }
 }
 
-export async function serve(config) {
+function connection(config) {
   if (!/^https:\/\/[a-z0-9.-]+(:[0-9]+)?$/.test(config.origin) || !/^[a-f0-9]{64}$/.test(config.token))
     throw Error('Invalid workstation pairing.');
-  fs.mkdirSync(join(data, 'work'), { recursive: true, mode: 0o700 });
-  const shares = sharesFor(config);
-  const tools = await cadCatalog(config).catch(() => {
-    console.error('FreeCAD catalog unavailable');
-    return [];
-  });
-  async function exchange(body) {
+  return async function exchange(body) {
     const response = await fetch(config.origin + '/companion/v1', {
       method: 'POST',
       redirect: 'error',
@@ -160,7 +158,22 @@ export async function serve(config) {
     });
     if (!response.ok) throw Error('Companion request failed (' + response.status + ')');
     return response.json();
-  }
+  };
+}
+
+export async function verifyInstall() {
+  const config = readPairing();
+  sharesFor(config);
+  const response = await connection(config)({ kind: 'verify' });
+  if (response.maintenanceProtocol !== 1) throw Error('Update the paired server first.');
+}
+
+export async function serve(config) {
+  const exchange = connection(config);
+  const hash = artifact(import.meta.filename);
+  fs.mkdirSync(join(data, 'work'), { recursive: true, mode: 0o700 });
+  const health = monitor(config, () => inventory(config, folder, validShare), bins, cadCatalog);
+  health.refresh();
   const running = new Set();
   async function handle(job) {
     const controller = new AbortController();
@@ -197,8 +210,19 @@ export async function serve(config) {
   let retry = 1000;
   for (;;) {
     try {
-      if (running.size >= 2) await Promise.race(running);
-      const job = await exchange({ kind: 'poll', shares, tools });
+      if (await pauseForInstall(data, hash, running, exchange)) {
+        await delay(1500);
+        continue;
+      }
+      if (running.size >= taskCapacity) {
+        await Promise.race([...running, delay(1500)]);
+        continue;
+      }
+      const job = await exchange(health.poll());
+      if (job.incompatible) {
+        await delay(12000);
+        continue;
+      }
       retry = 1000;
       if (!job.id) continue;
       const task = handle(job)
@@ -213,11 +237,15 @@ export async function serve(config) {
   }
 }
 
-if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  process.umask(0o077);
+function readPairing() {
   const file = join(data, 'pairing.json');
   const st = fs.lstatSync(file);
   if (!st.isFile() || st.uid !== process.getuid() || st.mode & 0o077 || st.nlink !== 1)
     throw Error('Protect pairing.json.');
-  await serve(JSON.parse(fs.readFileSync(file, 'utf8')));
+  return JSON.parse(fs.readFileSync(file, 'utf8'));
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  process.umask(0o077);
+  await serve(readPairing());
 }

@@ -1,4 +1,6 @@
+import { GoogleDocs, type GoogleStatus } from './GoogleDocs';
 import { WorkspacePicker, MacStatus, type Companion } from './Mac';
+import { MacGit } from './MacGit';
 import { ProviderHealth } from './ProviderHealth';
 import {post, Avatar, IconButton, extraction, readAttachment} from './chat-ui';
 import { UpdateShortcut } from './UpdateShortcut';
@@ -91,7 +93,7 @@ type Room = {
   draftId?: string;
   decisions?: Obj[];
 };
-type State = { companion?: Companion; rehearsal?: boolean; installRoot?: string; settings: Obj; projects: Obj[]; rooms: Room[]; connections: Obj[] };
+type State = { google?: GoogleStatus; companion?: Companion; rehearsal?: boolean; installRoot?: string; settings: Obj; projects: Obj[]; rooms: Room[]; connections: Obj[] };
 function ProposalVersion({ patch }: { patch: Obj }) {
   if (!patch.proposalId) return null;
   return (
@@ -1866,6 +1868,12 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                       >
                         Preview tracked Git changes
                       </button>
+                      {project.root.startsWith('mac:') && (
+                        <MacGit key={JSON.stringify([active, project.id, project.workspaceKey])}
+                          disabled={!!(working || sending || cur.busy || !mac?.online || mac.maintenance || mac.incompatible)}
+                          revision={mac?.health?.revision} dirty={mac?.health?.dirty}
+                          request={(op, args) => action(op, { ...args, project: project.id, workspaceKey: project.workspaceKey })} />
+                      )}
                       {project.write && (
                         <button
                           className="secondary"
@@ -2097,7 +2105,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                       : form.permission === 'review'
                         ? 'Build prepares a diff. You choose which proposals to apply.'
                         : form.permission === 'read'
-                          ? 'Participants can inspect files. Build and MCP requests are disabled.'
+                          ? 'Participants can inspect files and request approved FreeCAD and Google Docs reads when enabled. Build and other MCP requests are disabled.'
                           : 'Choose a permission to stop confirming workspace access each turn.'}
                   </p>
                   {form.permission && form.root && (
@@ -2136,7 +2144,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                   {field('notion', 'Notion page', 0, 'https://app.notion.com/...')}
                   {projectConnections.length > 0 && (
                     <>
-                      <h3>Connected servers</h3>
+                      <h3>Project connections</h3>
                       <p>Allow requests from these participants. Each action still needs your approval.</p>
                       {providers.map((id) => (
                         <label className="toggle" key={id}>
@@ -2377,6 +2385,11 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                 <>
                   {mac && <MacStatus mac={mac} working={working} unpair={() =>
                     act(async () => { await api('revokeMac',{confirm:true}); })} />}
+                  {state.google && <GoogleDocs status={state.google} working={working}
+                    connect={() => act(async () => {
+                      const result = await api('connectGoogle');
+                      editField('urlToOpen', result.url);
+                    })} />}
                   {!state.rehearsal && <ProviderHealth check={()=>api('providerHealth')}/>}
                   <p>
                     Add a trusted MCP server. On a server installation the endpoint must also be approved on the host. Select it inside a project to expose its tools. Settings and tokens are stored unencrypted on the Meetup host.
@@ -2387,12 +2400,12 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                       {c.name} <small>{c.source && c.source + ' - '}{c.count} tools</small>
                       <div className="grow" />
                       {c.notice && <small className="warning">{c.notice}</small>}
-                      <button type="button" disabled={working} onClick={() => act(async () => {
+                      {!c.google && <button type="button" disabled={working} onClick={() => act(async () => {
                         if (!window.confirm('Reconnect ' + c.name + '? This contacts its server or starts its configured command on the host.')) return;
                         const result = await api('reconnect', { id: c.id, confirm: true });
                         editField('urlToOpen', result.url || '');
                         if (!result.url) toast('Reconnected');
-                      })}>Reconnect</button>
+                      })}>Reconnect</button>}
                       <IconButton
                         title="Disconnect"
                         click={() =>
@@ -2405,7 +2418,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                       </IconButton>
                     </div>
                   ))}
-                  {form.urlToOpen && (
+                  {form.urlToOpen && !(state.google?.connected && form.urlToOpen.startsWith('https://accounts.google.com/')) && (
                     <a href={form.urlToOpen} target="_blank" rel="noreferrer">
                       Complete sign-in in a new tab
                     </a>

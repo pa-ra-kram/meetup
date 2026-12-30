@@ -1,3 +1,4 @@
+import { googleClient, beginGoogle, finishGoogle, readGoogle } from './google-docs.mjs';
 import { loadBridge, isMac } from './bridge.mjs';
 import { preflight } from './preflight.mjs';
 import { limited } from './capacity.mjs';
@@ -114,6 +115,13 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
   }
   const projects = get('projects', []);
   const connections = get('connections', []);
+  const google = () => googleClient(data, origin);
+  let googlePending;
+  function googleStatus() {
+    if (prefix || process.env.MEETUP_REHEARSAL === '1') return;
+    const { callback, issue } = google();
+    return { callback, issue, connected: connections.some(c => c.kind === 'googleDocs') };
+  }
   const rooms = db
     .prepare('SELECT value FROM records WHERE id GLOB ?')
     .all(prefix + 'room/*')
@@ -178,7 +186,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     const remote = isMac(project?.root);
     const cad = remote && bridge?.info().shares.some(s=>s.root===project.root && s.freecad)
       ? [{ id:'mac-freecad', name:'macFreeCAD', tools:bridge.info().tools }] : [];
-    const tools = catalog(project, [...connections, ...cad], mode, id)
+    const tools = catalog(project, [...connections, ...cad], mode, id, cad[0])
       .filter(tool => !remote || tool.name !== 'files.write');
     if (!current.blind && !current.independent && !connections.some(c => c.name === 'memory'))
       tools.push({
@@ -298,12 +306,13 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     return { through, text: extractSummary(old), automatic: true };
   }
   const publicState = () => ({
+    google: googleStatus(),
     companion: bridge?.info(),
     rehearsal: process.env.MEETUP_REHEARSAL === '1',
     settings,
     projects,
     connections: connections.map(c => ({
-      id: c.id, name: c.name, count: c.tools.length, source: c.link?.source,
+      id: c.id, name: c.name, google: c.kind === 'googleDocs' || undefined, count: c.tools.length, source: c.link?.source,
       notice: connectionNotice(c, origin),
     })),
     rooms: rooms
@@ -880,6 +889,12 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     }
     if (process.env.MEETUP_SERVER === '1' && ['scanMcp', 'importMcp'].includes(action))
       throw Error('Workstation imports are disabled on the server.');
+    if (action === 'connectGoogle') {
+      must(!prefix && !connections.some(c => c.name === 'googleDocs'),
+        'The original profile can connect one Google Docs account. Disconnect the existing connection first.');
+      googlePending = beginGoogle(google());
+      return { url: googlePending.url };
+    }
     if (action === 'scanMcp') return scanServers(readMcp);
     if (action === 'connect' || action === 'importMcp') {
       const importing = action === 'importMcp';
@@ -892,7 +907,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       } else Object.assign(c, { command, args, token, url });
       must(
         typeof c.name === 'string' && /^[a-z][\w-]{0,32}$/i.test(c.name) &&
-          c.name !== 'files' && c.name !== 'memory' && c.name !== 'macFreeCAD' &&
+          c.name !== 'files' && c.name !== 'memory' && c.name !== 'macFreeCAD' && c.name !== 'googleDocs' &&
           !connections.some((x) => x.name === c.name),
         'Use a unique name without spaces.',
       );
@@ -905,6 +920,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     if (action === 'reconnect') {
       must(b.confirm === true && !jobs.size, 'Confirm reconnection when chats are idle.');
       const current = must(connections.find(c => c.id === b.id), 'Connection missing.');
+      must(current.kind !== 'googleDocs', 'Disconnect Google Docs before connecting another account.');
       const before = JSON.stringify(current);
       const next = structuredClone(current);
       delete next.nonce;
@@ -992,6 +1008,27 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         draft === r.draftId, 'The conversation changed while reading Mac files. Please resend.');
     }
     if (action === 'send') return send(r, b, remoteRefs);
+    if (['gitStatus', 'gitFetch', 'gitAdvance', 'gitFiles', 'gitPreview', 'gitCommit', 'gitPush'].includes(action)) {
+      const p = projectOf(r);
+      must(isMac(p?.root) && p.id === b.project && p.workspaceKey === b.workspaceKey,
+        'Mac project changed. Reopen Git status.');
+      if (action === 'gitStatus') return mac(p, action, {});
+      must(p.write && p.permission === 'review' && b.confirm === true && p.workspaceKey,
+        'Confirm Git access on a reviewed Mac project.');
+      const root = p.root;
+      must(!jobs.has(r.id) && canWrite(root), busyMessage);
+      writers.set(root, r);
+      jobs.set(r.id, true);
+      try {
+        notify();
+        return await mac(p, action, { confirm: true, expected: b.expected,
+          paths: b.paths, subject: b.subject, review: b.review, deploymentConfirmed: b.deploymentConfirmed === true });
+      } finally {
+        writers.delete(root);
+        jobs.delete(r.id);
+        notify();
+      }
+    }
     if (action === 'patch' && b.confirm && projectOf(r)?.root) must(canWrite(projectOf(r).root), busyMessage);
     if (action === 'stop') {
       for (const [id, ctl] of activeControllers.get(r.id) || []) if (!b.id || id === b.id) ctl.abort();
@@ -1090,7 +1127,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       try {
         let result;
         if (isMac(p?.root) && req.tool.startsWith('macFreeCAD.')) {
-          result = await mac(p, 'cad', { name:req.tool.split('.')[1], input:req.args });
+          result = await mac(p, 'scopedCad', { name:req.tool.split('.')[1], input:req.args });
         } else if (isMac(p?.root) && req.tool.startsWith('files.')) {
           result = await mac(p, 'read', req);
         } else if (req.tool.startsWith('files.')) {
@@ -1110,7 +1147,11 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
           }
         } else {
           const c = must(connections.find((c) => c.name === req.tool.split('.')[0]));
-          result = await mcp(c, origin, saveConnections, { request: req, readMcp });
+          if (c.kind === 'googleDocs') {
+            must(req.tool === 'googleDocs.read' && !prefix, 'Google Docs read unavailable.');
+            result = await readGoogle(google(), c, req.args);
+            must(connections.includes(c), 'Google Docs disconnected during the read.');
+          } else result = await mcp(c, origin, saveConnections, { request: req, readMcp });
           must(typeof result === 'string', 'Reconnect the MCP server.');
         }
         m.executed = true;
@@ -1159,8 +1200,17 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     rooms,
     projects,
     persist,
-    ownsNonce: (state) => connections.some((c) => c.nonce && c.nonce === state),
+    ownsNonce: (state) => (googlePending && googlePending.state === state) || connections.some((c) => c.nonce && c.nonce === state),
     async oauth(u) {
+      if (googlePending && googlePending.state === u.searchParams.get('state')) {
+        const pending = googlePending;
+        googlePending = undefined;
+        const connection = await finishGoogle(google(), pending, u.searchParams);
+        must(!googlePending && !connections.some(c => c.name === connection.name), 'Sign-in superseded.');
+        connections.push(connection);
+        saveConnections();
+        return;
+      }
       const c = must(
         connections.find((c) => c.nonce && c.nonce === u.searchParams.get('state') && c.expires > now()),
         'Sign-in expired.',

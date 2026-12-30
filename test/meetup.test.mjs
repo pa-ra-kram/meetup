@@ -1656,3 +1656,15 @@ test('workspace mode and idempotent sends survive a restart', async () => {
   assert.equal(r.preference.mode,'plan');
   assert.equal(r.messages.length,2);
 });
+
+test('Google Docs reads require project and participant access even in read-only projects', () => {
+  const c = { id: 'docs', kind: 'googleDocs', name: 'googleDocs', tools: [
+    { name: 'read', annotations: { readOnlyHint: true } }, { name: 'write' },
+  ] };
+  const p = { permission: 'read', connections: [c.id], mcpParticipants: ['claude'] };
+  for (const mode of ['plan', 'build', 'discuss']) {
+    assert.deepEqual(catalog(p, [c], mode, 'claude').map(x => x.name), ['googleDocs.read']);
+    assert.deepEqual(catalog(p, [c], mode, 'gemini'), []);
+    assert.deepEqual(catalog({ ...p, connections: [] }, [c], mode, 'claude'), []);
+  }
+});

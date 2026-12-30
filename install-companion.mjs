@@ -5,7 +5,9 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { activate, artifact, awaitIdle, awaitStopped, exclusiveInstall, shutdownPid } from './companion-update.mjs';
 import { build } from 'esbuild';
+import { githubRepo } from './companion-git.mjs';
 import { fingerprint, validShare } from './bridge.mjs';
 
 process.umask(0o077);
@@ -58,6 +60,31 @@ if (action === 'init') {
   config.shares[name] = { path: root, write: access === 'review', freecad: !!freecad };
   save(config);
   console.log('Shared folder settings saved. Run install to apply.');
+} else if (action === 'git-publish') {
+  const [alias, repo, branch] = args;
+  const config = JSON.parse(fs.readFileSync(file));
+  const share = Object.hasOwn(config.shares, alias) && config.shares[alias];
+  if (!share || share.write !== true) throw Error('Choose a reviewed share.');
+  if (repo === 'off' && args.length === 2) delete share.gitPublish;
+  else {
+    if (args.length !== 3 || !githubRepo(repo) || share.gitSync !== repo ||
+        !/^[a-zA-Z0-9_][a-zA-Z0-9_./-]*$/.test(branch) || branch === 'HEAD')
+      throw Error('Use git-publish <review share> <matching git-sync owner/repo> <branch> or git-publish <share> off.');
+    share.gitPublish = { repository: repo, branch };
+  }
+  save(config);
+  console.log('Git publication settings saved. Run install to apply.');
+} else if (action === 'git-sync') {
+  const [alias, repo] = args;
+  const config = JSON.parse(fs.readFileSync(file));
+  if (args.length !== 2 || !Object.hasOwn(config.shares, alias) ||
+      config.shares[alias].write !== true || !(repo === 'off' || githubRepo(repo)))
+    throw Error('Use git-sync <review share> <GitHub owner/repo or off>.');
+  if (config.shares[alias].gitSync !== repo) delete config.shares[alias].gitPublish;
+  if (repo === 'off') delete config.shares[alias].gitSync;
+  else config.shares[alias].gitSync = repo;
+  save(config);
+  console.log('Git sync settings saved. Run install to apply.');
 } else if (action === 'unshare') {
   const config = JSON.parse(fs.readFileSync(file));
   if (!Object.hasOwn(config.shares, args[0])) throw Error('Unknown share.');
@@ -65,10 +92,29 @@ if (action === 'init') {
   save(config);
   console.log('Folder removed. Run install to apply.');
 } else if (action === 'install') {
+  await exclusiveInstall(base, install);
+} else
+  throw Error(
+    'Use init <https-origin>, share <alias> <path> [read|review] [FreeCAD MCP executable], git-sync <alias> <owner/repo|off>, git-publish <alias> <owner/repo> <branch>, unshare <alias>, or install.',
+  );
+
+async function install(drain) {
   if (!fs.existsSync(file)) throw Error('Initialize this Mac first.');
+  const pairingHash = artifact(file);
   const executable = join(base, 'companion.mjs');
   const tmp = executable + '.' + randomUUID();
+  // Capture source identity once at build time. Source archives may have no Git metadata.
+  const source = import.meta.dirname;
+  const metadata = { version: JSON.parse(fs.readFileSync(join(source, 'package.json'), 'utf8')).version };
+  if (fs.existsSync(join(source, '.git'))) {
+    const git = (...args) => spawnSync('git', ['--no-optional-locks', ...args], { cwd: source, encoding: 'utf8' });
+    const head = git('rev-parse', '--verify', 'HEAD');
+    const status = git('status', '--porcelain', '--untracked-files=normal');
+    if (head.status === 0) metadata.revision = head.stdout.trim();
+    if (status.status === 0) metadata.dirty = !!status.stdout;
+  }
   await build({
+    define: { MEETUP_BUILD: JSON.stringify(metadata) },
     entryPoints: [join(import.meta.dirname, 'companion.mjs')],
     platform: 'node',
     format: 'esm',
@@ -106,9 +152,9 @@ if (action === 'init') {
     [
       '--input-type=module',
       '-e',
-      "import {sharesFor} from './verify.mjs';import fs from 'node:fs';sharesFor(JSON.parse(fs.readFileSync('pairing.json')))",
+      "import {verifyInstall} from './verify.mjs'; await verifyInstall()",
     ],
-    { cwd: base, env },
+    { cwd: base, env, timeout: 30000, stdio: 'ignore' },
   );
   const label = 'local.meetup.companion',
     domain = 'gui/' + process.getuid();
@@ -130,19 +176,46 @@ if (action === 'init') {
   });
   execFileSync('/usr/bin/plutil', ['-lint', plist + '.new']);
   const service = domain + '/' + label;
-  if (fs.existsSync(executable)) fs.copyFileSync(executable, executable + '.previous');
-  fs.renameSync(probe, executable);
-  fs.renameSync(plist + '.new', plist);
-  if (spawnSync('launchctl', ['print', service]).status === 0)
-    execFileSync('launchctl', ['bootout', service]);
-  for (let i = 0; i < 10; i++) {
-    const r = spawnSync('launchctl', ['bootstrap', domain, plist]);
-    if (!r.status) break;
-    if (i === 9 || r.status !== 5) throw Error('Check the companion LaunchAgent.');
-    await new Promise((resolve) => setTimeout(resolve, 500));
+  const candidate = artifact(probe);
+  const prior = fs.existsSync(executable) ? artifact(executable) : undefined;
+  const launch = (...args) => spawnSync('/bin/launchctl', args, { encoding: 'utf8', timeout: 15000 });
+  function inspect() {
+    const result = launch('print', service);
+    if (result.status === 0) return result.stdout;
+    if (result.status === 113) return null;
+    throw Error('Cannot determine LaunchAgent state.');
   }
-  console.log('Companion installed. Verify Online in Meetup Connections.');
-} else
-  throw Error(
-    'Use init <https-origin>, share <alias> <path> [read|review] [FreeCAD MCP executable], unshare <alias>, or install.',
-  );
+  const pid = () => Number(inspect()?.match(/^\s*pid = (\d+)$/m)?.[1]);
+  const agent = {
+    loaded: () => inspect() !== null,
+    async stop(expected) {
+      const priorPid = shutdownPid(pid(), expected);
+      if (launch('bootout', service).status !== 0) throw Error('Could not stop the LaunchAgent.');
+      await awaitStopped(agent.loaded, () => {
+        try {
+          process.kill(priorPid, 0); // Existence check only.
+          return true;
+        } catch (error) {
+          if (error.code === 'ESRCH') return false;
+          throw error;
+        }
+      });
+    },
+    async start() {
+      for (let i = 0; i < 10; i++) {
+        const result = launch('bootstrap', domain, plist);
+        if (result.status === 0) return;
+        if (result.status !== 5) break;
+        await new Promise(resolve => setTimeout(resolve, 500));
+      }
+      throw Error('Could not start the LaunchAgent.');
+    },
+  };
+  const nonce = drain();
+  await activate([[executable, probe], [plist, plist + '.new']], agent, async updating => {
+    const idlePid = await awaitIdle(base, nonce, pid, updating ? candidate : prior);
+    if (artifact(file) !== pairingHash) throw Error('Pairing configuration changed during installation.');
+    return idlePid;
+  });
+  console.log('Companion connected in maintenance mode. SHA-256 ' + candidate);
+}

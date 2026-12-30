@@ -9,7 +9,7 @@ import { createBridge, fingerprint } from '../bridge.mjs';
 
 const token = '1'.repeat(64);
 const offer = {
-  kind: 'poll',
+  kind: 'poll', scopedCad: true,
   shares: [{ name: 'example', write: true, freecad: true }],
   tools: [{ name: 'list_documents', annotations: { readOnlyHint: true } }],
 };
@@ -178,6 +178,10 @@ test(
     await assert.rejects(api('project', { project, confirmFolder: project.root }, h), /online Mac/);
     await post('/login', { id: 'default', pin: '0885' });
     const { id: room } = await api('new', { project: p.id });
+    const gitRequest = { room, project: p.id, workspaceKey: p.workspaceKey };
+    for (const op of ['gitFetch', 'gitFiles', 'gitPreview', 'gitCommit', 'gitPush'])
+      await assert.rejects(api(op, gitRequest), /Confirm Git access/);
+    await assert.rejects(api('gitAdvance', { ...gitRequest, confirm: true, workspaceKey: 'old' }), /project changed/);
     assert.deepEqual((await api('inventory', { room })).files, ['sample.js']);
     const turn = {
       room,
@@ -214,6 +218,9 @@ test(
     await assert.rejects(run('apply', { batch: { root: p.root, project: p.id, changes: [] } }), /proposal/);
     await assert.rejects(run('read', { tool: 'files.read', args: { path: '../private' } }), /relative/);
     config.shares.example.write = false;
+    await assert.rejects(run('gitAdvance', { confirm: true }), /read only/);
+    for (const op of ['gitFetch', 'gitFiles', 'gitPreview', 'gitCommit', 'gitPush'])
+      await assert.rejects(run(op, { confirm: true }), /read only/);
     await assert.rejects(run('turn', { mode: 'build' }), /read only/);
     stopping = true;
     await api('revokeMac', { confirm: true });
@@ -221,3 +228,26 @@ test(
     await assert.rejects(api('send', turn), /offline/);
   },
 );
+
+test('only scoped Mac reads qualify for the read-only project exception', async () => {
+  const { catalog } = await import('../tools.mjs');
+  const cad = { id: 'mac-freecad', name: 'macFreeCAD', tools: offer.tools };
+  const ordinary = { ...cad, id: 'other', name: 'other' };
+  const project = { root: 'mac:example', permission: 'read', write: false,
+    connections: [cad.id, ordinary.id], mcpParticipants: ['claude'] };
+  const tools = (who, scoped) => catalog(project, [cad, ordinary], 'plan', who, scoped)
+    .map(t => t.name).filter(name => !name.startsWith('files.'));
+  assert.deepEqual(tools('claude', cad), ['macFreeCAD.list_documents']);
+  assert.deepEqual(tools('claude'), []);
+  assert.deepEqual(tools('chatgpt', cad), []);
+  project.connections = [ordinary.id];
+  assert.deepEqual(tools('claude', cad), []);
+});
+
+test('legacy Mac polls do not expose unscoped FreeCAD tools', async () => {
+  const bridge = createBridge('');
+  const poll = bridge.exchange({ ...offer, scopedCad: undefined }, new EventEmitter());
+  assert.deepEqual(bridge.info().tools, []);
+  bridge.stop();
+  await poll;
+});

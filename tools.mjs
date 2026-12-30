@@ -101,7 +101,7 @@ function planRead(tool) {
   return tool.name === 'notion-search' || tool.name === 'notion-fetch';
 }
 
-export function catalog(project, connections, mode = 'discuss', participant) {
+export function catalog(project, connections, mode = 'discuss', participant, scopedCad) {
   const out = [];
   if (project?.root) {
     out.push(
@@ -116,11 +116,11 @@ export function catalog(project, connections, mode = 'discuss', participant) {
   }
   for (const c of connections.filter((c) => project?.connections?.includes(c.id))) {
     if (
-      project.write &&
+      (project.write || ((scopedCad === c || c.kind === 'googleDocs') && project.permission === 'read')) &&
       (!project.mcpParticipants || project.mcpParticipants.includes(participant))
     ) {
       for (const t of c.tools) {
-        if (mode === 'plan' && !planRead(t)) continue;
+        if ((mode === 'plan' || c === scopedCad || c.kind === 'googleDocs') && !planRead(t)) continue;
         out.push({
           name: c.name + '.' + t.name,
           description: t.description?.slice(0, 320),
@@ -220,7 +220,8 @@ export async function mcp(c, origin, save, params = {}) {
   }
   try {
     if (params.code) await transport.finishAuth(params.code);
-    await client.connect(transport, { timeout: 20000 });
+    await client.connect(transport, { timeout: 20000, signal: params.signal });
+    if (params.inspect && settings.command) return await params.inspect(client);
     if (params.request) {
       const result = await client.callTool({
         name: params.request.tool.slice(c.name.length + 1),
@@ -242,6 +243,10 @@ export async function mcp(c, origin, save, params = {}) {
     save();
     return { count: c.tools.length };
   } catch (e) {
+    if (params.inspect) {
+      if (params.signal.aborted) throw Error('Mac inspection stopped or timed out.');
+      throw Error('Mac inspection failed. Check tool support, saved document identity and response size.');
+    }
     if (url) return { url };
     throw Error(
       'MCP connection or call failed. Check the endpoint, sign-in and server permissions. ' + (e.code || ''),

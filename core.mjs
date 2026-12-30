@@ -69,6 +69,9 @@ export function promptFor(
     'CURRENT TURN - ' +
       capabilities(id, mode, delegation) +
       ' This overrides previous reports of tool access.',
+    current.automatic
+      ? 'Auto selected this mode for this turn only. Do not ask the human to switch modes. If access is insufficient, explain the specific limitation and what remains.'
+      : '',
     current.role === 'reviewer'
       ? 'You are an independent reviewer. Review the actual changes and checks from the implementer. Find concrete regressions with file references. Do not implement or repeat the original task. If no changes were made, report blockers.'
       : current.role === 'builder'
@@ -264,7 +267,7 @@ export function taskSuggestion(text, project) {
 
 export function capabilities(id, mode, delegation = false) {
   if (mode === 'discuss')
-    return 'Discuss mode. No native workspace. Use attached context or approved Meetup requests. For direct inspection ask for Plan, and for editing ask for Build.';
+    return 'Discuss mode. No native workspace. Use attached context or approved Meetup requests.';
   const build = mode === 'build';
   const tools = {
     chatgpt:

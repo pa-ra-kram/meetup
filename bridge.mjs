@@ -9,6 +9,25 @@ export const fingerprint = (token) => createHash('sha256').update(token).digest(
 export const validShare = (name) => typeof name === 'string' && /^[a-z][a-z0-9_-]{0,47}$/.test(name);
 const offline = 'Mac offline. Reconnect the companion and try again. Nothing was queued.';
 
+// Reconstruct diagnostics from known fields only. Never forward raw probe errors or paths.
+function readHealth(h) {
+  if (!h || typeof h !== 'object') return;
+  const unavailable = Array.isArray(h.unavailable) ? h.unavailable.slice(0, 50).filter(validShare) : [];
+  const providers = {};
+  for (const key of ['chatgpt', 'claude', 'gemini'])
+    if (typeof h.providers?.[key] === 'boolean') providers[key] = h.providers[key];
+  return {
+    version: typeof h.version === 'string' && /^(dev|[0-9]{1,5}(\.[0-9]{1,5}){2})$/.test(h.version) ? h.version : undefined,
+    revision: typeof h.revision === 'string' && /^[a-f0-9]{40}([a-f0-9]{24})?$/.test(h.revision) ? h.revision : undefined,
+    dirty: typeof h.dirty === 'boolean' ? h.dirty : undefined,
+    uptime: Number.isSafeInteger(h.uptime) && h.uptime >= 0 ? h.uptime : undefined,
+    capacity: Number.isInteger(h.capacity) && h.capacity > 0 && h.capacity <= 16 ? h.capacity : undefined,
+    cad: ['available', 'unavailable', 'disabled', 'checking'].includes(h.cad) ? h.cad : 'unknown',
+    providers, unavailable,
+    degraded: !!unavailable.length || h.cad === 'unavailable' || Object.values(providers).includes(false),
+  };
+}
+
 export function loadBridge(home, changed) {
   const path = join(home, '.companion.json');
   const stat = fs.lstatSync(path, { throwIfNoEntry: false });
@@ -22,6 +41,12 @@ export function loadBridge(home, changed) {
 
 export function createBridge(digest, changed = () => {}, revoke = () => {}) {
   const jobs = new Map();
+  const history = [];
+  function record(message) {
+    history.unshift({ at: Date.now(), message });
+    history.length = Math.min(history.length, 8);
+  }
+  let lastSeen, health, protocol, incompatible = false, maintenance = false;
   let last = 0,
     shares = [],
     tools = [],
@@ -31,7 +56,9 @@ export function createBridge(digest, changed = () => {}, revoke = () => {}) {
   const online = () => !revoked && last > Date.now() - 25000;
   function stop() {
     clearTimeout(expiry);
+    if (last && !revoked) record('Disconnected');
     last = 0;
+    maintenance = false;
     wait?.();
     for (const job of jobs.values())
       job.finish(
@@ -45,15 +72,21 @@ export function createBridge(digest, changed = () => {}, revoke = () => {}) {
   }
   function touch() {
     const wasOnline = online();
-    last = Date.now();
+    lastSeen = last = Date.now();
+    if (!wasOnline) record('Connected');
     clearTimeout(expiry);
     expiry = setTimeout(stop, 25000).unref();
     if (!wasOnline) changed();
   }
-  const info = () => ({ online: online(), paired: !revoked, shares, tools });
+  const info = () => ({
+    online: online(), paired: !revoked, shares, tools, lastSeen, health, protocol, incompatible, maintenance,
+    active: [...jobs.values()].filter(j => j.sent).length, history: history.slice(),
+  });
   function call(project, op, args = {}, signal, progress) {
     signal?.throwIfAborted();
     if (!online()) throw Error(offline);
+    if (maintenance) throw Error('Mac update in progress. Nothing was queued.');
+    if (incompatible) throw Error('Incompatible Mac protocol.');
     if (!shares.some((s) => s.root === project.root)) throw Error('Folder is no longer shared by this Mac.');
     if (jobs.size >= 16) throw Error('Mac is busy. Try again shortly.');
     const id = randomUUID();
@@ -74,7 +107,9 @@ export function createBridge(digest, changed = () => {}, revoke = () => {}) {
         op === 'turn' ? 960000 : op === 'check' ? 420000 : 60000,
       ).unref();
       function finish(error, value) {
+        const sent = jobs.get(id)?.sent;
         if (!jobs.delete(id)) return;
+        if (sent && online()) changed();
         clearTimeout(timer);
         clearTimeout(heartbeat);
         signal?.removeEventListener('abort', abort);
@@ -88,7 +123,38 @@ export function createBridge(digest, changed = () => {}, revoke = () => {}) {
   }
   async function exchange(body, res) {
     if (revoked) throw Error('Pairing revoked.');
+    if (body.kind === 'verify') return { maintenanceProtocol: 1 };
+    if (body.kind === 'maintenance' && body.protocol === 1) {
+      const entering = !maintenance;
+      maintenance = true;
+      wait?.();
+      for (const job of jobs.values())
+        if (!job.sent) job.finish(Error('Mac update in progress. Nothing was dispatched.'));
+      if (entering) record('Maintenance started');
+      touch();
+      if (entering) changed();
+      return { maintenanceProtocol: 1, idle: jobs.size === 0 };
+    }
     if (body.kind === 'poll') {
+      if (maintenance) {
+        maintenance = false;
+        record('Maintenance ended');
+        changed();
+      }
+      if (body.protocol !== undefined && body.protocol !== 1) {
+        if (!incompatible) record('Incompatible protocol');
+        incompatible = true;
+        protocol = Number.isSafeInteger(body.protocol) ? body.protocol : undefined;
+        health = undefined;
+        shares = [];
+        tools = [];
+        wait?.();
+        for (const job of jobs.values())
+          if (!job.sent) job.finish(Error('Incompatible Mac protocol.'));
+        touch();
+        changed();
+        return { incompatible: true };
+      }
       if (
         !Array.isArray(body.shares) ||
         body.shares.length > 50 ||
@@ -100,8 +166,32 @@ export function createBridge(digest, changed = () => {}, revoke = () => {}) {
         write: s.write,
         freecad: s.freecad === true,
       }));
-      const offered = Array.isArray(body.tools) ? body.tools : [];
-      const updated = JSON.stringify([list, offered]) !== JSON.stringify([shares, tools]);
+      const offered = body.scopedCad === true && Array.isArray(body.tools) ? body.tools : [];
+      const nextHealth = body.protocol === 1 ? readHealth(body.health) : undefined;
+      // Limit uptime-only owner updates to once per reported minute.
+      const state = (s, t, p, h) => JSON.stringify([s, t, p, h && { ...h, uptime: Math.floor(h.uptime / 60) }]);
+      const updated = incompatible || state(list, offered, body.protocol, nextHealth) !== state(shares, tools, protocol, health);
+      if (incompatible) record('Compatible protocol restored');
+      if (nextHealth) {
+        if (nextHealth.cad !== health?.cad && nextHealth.cad === 'unavailable')
+          record('FreeCAD discovery unavailable');
+        if (health?.cad === 'unavailable' && nextHealth.cad === 'available')
+          record('FreeCAD discovery restored');
+        if (nextHealth.unavailable.length !== (health?.unavailable.length ?? 0))
+          record(nextHealth.unavailable.length ? 'Folders unavailable: ' + nextHealth.unavailable.length : 'Folders restored');
+        for (const [name, found] of Object.entries(nextHealth.providers)) {
+          const previous = health?.providers[name];
+          if (!found && previous !== false) record(name + ' CLI missing');
+          if (found && previous === false) record(name + ' CLI restored');
+        }
+      }
+      incompatible = false;
+      protocol = body.protocol;
+      health = nextHealth;
+      for (const job of jobs.values())
+        if (!job.sent && !list.some(s => s.root === job.payload.root))
+          job.finish(Error('Mac folder unavailable.'));
+
       shares = list;
       tools = offered;
       touch();
@@ -119,11 +209,12 @@ export function createBridge(digest, changed = () => {}, revoke = () => {}) {
           wait = done;
           res.once('close', done);
         });
-      if (!res.destroyed && online()) {
+      if (!res.destroyed && online() && !incompatible && !maintenance) {
         const next = [...jobs.values()].find((j) => !j.sent);
         if (next) {
           next.sent = true;
           next.renew();
+          changed();
           return next.payload;
         }
       }
@@ -154,6 +245,9 @@ export function createBridge(digest, changed = () => {}, revoke = () => {}) {
     revoke() {
       revoke();
       revoked = true;
+      history.length = 0;
+      health = protocol = lastSeen = undefined;
+      incompatible = false;
       shares = [];
       tools = [];
       stop();

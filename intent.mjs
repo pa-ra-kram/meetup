@@ -149,7 +149,12 @@ function editClauses(text) {
     });
 }
 function deniesEdits(text) {
-  const task = editClauses(text).join(' ');
+  // A pacing instruction can precede a continuation. Ignore it only for
+  // contextual routing, never for automatic application or as edit authority.
+  const task = editClauses(text.replace(
+    /^(?:don['’]?t|do not) (?:stop|pause) (?:at|after) (?:each|every) (?:milestone|step)[.!;,] +(?=(?:go ahead|continue|proceed|finish|keep going)\b)/,
+    '',
+  )).join(' ');
   return !task || explicitLimit.test(task);
 }
 
