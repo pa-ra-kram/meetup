@@ -9,7 +9,7 @@ import { artifact, pauseForInstall } from './companion-update.mjs';
 import { status } from './providers.mjs';
 import { modelList,providerModels } from './models.mjs';
 import { verifyEdit } from './team.mjs';
-import { macGit } from './companion-git.mjs';
+import { macGit,checkpoint } from './companion-git.mjs';
 import { inventory, monitor, taskCapacity } from './companion-health.mjs';
 import { bins, data, run } from './providers.mjs';
 import { validShare } from './bridge.mjs';
@@ -46,7 +46,7 @@ const activeRoots = new Map();
 const epoch=randomUUID(), sessions=new Map();
 export async function execute(config, job, signal, progress, infer = run) {
   const key = job.root;
-  const syncing = ['gitFetch', 'gitAdvance', 'gitFiles', 'gitPreview', 'gitCommit', 'gitRecover', 'gitPush'].includes(job.op);
+  const syncing = job.op==='apply' || ['gitFetch', 'gitAdvance', 'gitFiles', 'gitPreview', 'gitCommit', 'gitRecover', 'gitPush'].includes(job.op);
   const state = activeRoots.get(key) || { count: 0, syncing };
   if (state.count && (syncing || state.syncing)) throw Error('Mac folder busy. Refresh and try again.');
   state.count++;
@@ -115,7 +115,14 @@ async function executeJob(config, job, signal, progress, infer) {
   if (op === 'apply' && batch) {
     if (args.automatic && (!share.trusted || args.reverse || !args.requireChecks))
       throw Error('Automatic apply requires local trust and passing checks.');
+    const milestone=args.automatic && args.milestones;
+    const before=milestone ? await macGit(project,share.gitSync,'gitStatus',{},signal,share.gitPublish,workspacePaths).catch(()=>null) : null;
+    signal.throwIfAborted();
     applyPatch({...project,autoCheck:!!args.requireChecks}, batch, args.reverse === true,args.report);
+    if (milestone) {
+      try {return await checkpoint(project,share,batch,milestone,signal,workspacePaths,before);}
+      catch(e){return {gitWarning:'Applied locally. Check Git before continuing. '+e.message};}
+    }
     return {};
   }
   if (op === 'check') return runCheck(project, batch, args.command, signal, args.applied);

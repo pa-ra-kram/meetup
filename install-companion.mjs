@@ -60,12 +60,22 @@ if (action === 'init') {
   config.shares[name] = { path: root, write: access === 'review', freecad: !!freecad };
   save(config);
   console.log('Shared folder settings saved. Run install to apply.');
+} else if (action === 'milestones') {
+  const [alias,mode]=args;
+  const config=JSON.parse(fs.readFileSync(file));
+  const share=Object.hasOwn(config.shares,alias) && config.shares[alias];
+  if(!share?.trusted || !share.gitPublish || !['commit','off','push-approved'].includes(mode) ||
+     share.gitPublish.branch==='meetup-local') throw Error('Pin publication on a trusted share first. Use milestones <share> off|commit|push-approved.');
+  share.gitPublish.milestones=mode==='off'?undefined:mode;
+  save(config);
+  console.log('Milestone policy saved. Run install, then opt in in the project.');
 } else if (action === 'trust') {
   const [alias, permission] = args;
   const config = JSON.parse(fs.readFileSync(file));
   const share = Object.hasOwn(config.shares,alias) && config.shares[alias];
   if (!share?.write || !['on','off'].includes(permission)) throw Error('Use trust <reviewed share> on|off');
   share.trusted = permission === 'on';
+  if (!share.trusted && share.gitPublish) delete share.gitPublish.milestones;
   save(config);
   console.log('Trusted development capability saved. Run install, then select Trusted in project settings.');
 } else if (action === 'cad-identity') {
@@ -84,7 +94,7 @@ if (action === 'init') {
   if (repo === 'off' && args.length === 2) delete share.gitPublish;
   else {
     if (args.length !== 3 || !githubRepo(repo) || share.gitSync !== repo ||
-        !/^[a-zA-Z0-9_][a-zA-Z0-9_./-]*$/.test(branch) || branch === 'HEAD')
+        !/^[a-zA-Z0-9_][a-zA-Z0-9_./-]*$/.test(branch) || ['HEAD','meetup-local'].includes(branch))
       throw Error('Use git-publish <review share> <matching git-sync owner/repo> <branch> or git-publish <share> off.');
     share.gitPublish = { repository: repo, branch };
   }
@@ -111,7 +121,7 @@ if (action === 'init') {
   await exclusiveInstall(base, install);
 } else
   throw Error(
-    'Use init <https-origin>, share <alias> <path> [read|review] [FreeCAD MCP executable], git-sync <alias> <owner/repo|off>, git-publish <alias> <owner/repo> <branch>, unshare <alias>, or install.',
+    'Use init <https-origin>, share <alias> <path> [read|review] [FreeCAD MCP executable], git-sync <alias> <owner/repo|off>, git-publish <alias> <owner/repo> <branch>, milestones <alias> off|commit|push-approved, unshare <alias>, or install.',
   );
 
 async function install(drain) {

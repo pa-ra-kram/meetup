@@ -10,7 +10,7 @@ export function ProjectAccess({
   editField: (key: string, value: any) => void;
   permissions: Record<string, string>;
   macProject: boolean;
-  macFolder?: { write: boolean; trusted?: boolean };
+  macFolder?: { write: boolean; trusted?: boolean; milestones?: string };
 }) {
   return (
     <>
@@ -21,7 +21,13 @@ export function ProjectAccess({
             <option value="">Ask each turn ({form.write ? 'review changes' : 'read only'})</option>
           )}
           {Object.entries(permissions)
-            .filter(([value]) => !macProject || value === 'read' || (value === 'review' && macFolder?.write) || (value === 'trusted' && macFolder?.trusted))
+            .filter(
+              ([value]) =>
+                !macProject ||
+                value === 'read' ||
+                (value === 'review' && macFolder?.write) ||
+                (value === 'trusted' && macFolder?.trusted),
+            )
             .map(([value, label]) => (
               <option key={value} value={value}>
                 {label}
@@ -49,26 +55,42 @@ export function ProjectAccess({
         Manual modes stay selected per chat in this browser. For ambiguous requests, Auto can use an
         additional call to the first recipient to choose a mode. MCP calls and subagents require approval.
       </p>
-      {macProject && macFolder?.write && !macFolder.trusted && <p>For trusted development, enable trust for this share on the Mac first.</p>}
+      {macProject && macFolder?.milestones && form.permission === 'trusted' && (
+        <label className="toggle">
+          <input
+            type="checkbox"
+            checked={form.milestones === macFolder.milestones}
+            onChange={(e) => editField('milestones', e.target.checked ? macFolder.milestones : '')}
+          />
+          {macFolder.milestones === 'commit'
+            ? 'Commit verified automatic edits on the pinned local branch.'
+            : 'Commit and push verified automatic edits to the pinned branch. This may deploy your changes.'}
+        </label>
+      )}
+      {macProject && macFolder?.write && !macFolder.trusted && (
+        <p>For trusted development, enable trust for this share on the Mac first.</p>
+      )}
       {form.permission !== 'read' && form.permission && (
         <label className="toggle">
           <input
             type="checkbox"
-            disabled={macProject && form.permission==='trusted'}
-            checked={(macProject && form.permission==='trusted') || !!form.autoCheck}
+            disabled={macProject && form.permission === 'trusted'}
+            checked={(macProject && form.permission === 'trusted') || !!form.autoCheck}
             onChange={(e) => editField('autoCheck', e.target.checked)}
           />
-          Run npm tests and build automatically. Require both to pass before applying edits. Check output joins the chat.
+          Run npm tests and build automatically. Require both to pass before applying edits. Check output
+          joins the chat.
         </label>
       )}
-      {form.permission !== 'read' && (form.autoCheck || (macProject && form.permission==='trusted')) && (
+      {form.permission !== 'read' && (form.autoCheck || (macProject && form.permission === 'trusted')) && (
         <label className="toggle">
           <input
             type="checkbox"
             checked={!!form.autoRepair}
             onChange={(e) => editField('autoRepair', e.target.checked)}
           />
-          Allow one check repair and one revision for reviewer findings. Each revision runs checks again and uses extra quota.
+          Allow one check repair and one revision for reviewer findings. Each revision runs checks again and
+          uses extra quota.
         </label>
       )}
     </>

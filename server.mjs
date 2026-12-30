@@ -393,6 +393,9 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
           autoApply: false,
           delegation: false,
           reviewDraft: reviewAuthor.id,
+          reviewFocus: replies.length === 3
+            ? (m.by === 'gemini' || (replies[0].by === 'gemini' && m.by === replies[2].by)
+              ? 'architecture' : 'correctness') : undefined,
         });
       let workspace;
       const ctl = signalGroup.get(m.id);
@@ -403,6 +406,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         m.startedAt=now();
         m.access = current.access;
         m.role = role;
+        if (current.reviewFocus) m.reviewFocus = current.reviewFocus;
         const task = modelTask(current.access, current.text, role);
 
         if (ctl.signal.aborted) throw Error('Stopped');
@@ -627,7 +631,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
               activity('Saved checkpoint for ' + m.patch.files.join(', '));
               persist(r);
               try {
-                if(remoteResult) await mac(project,'apply',{batch,automatic:true,requireChecks:true,report:m.patch.check},ctl.signal);
+                if(remoteResult) Object.assign(m.patch,await mac(project,'apply',{batch,automatic:true,requireChecks:true,report:m.patch.check,milestones:project.milestones},ctl.signal));
                 else applyPatch(projectOf(r), batch, false, m.patch.check);
                 m.patch.state = 'applied';
                 m.patch.automatic = true;
@@ -690,6 +694,10 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       } catch (e) {
         m.status = ctl.signal.aborted ? 'stopped' : 'failed';
         m.error = e.message;
+        if(/sign.in|auth login|login expired/i.test(m.error)){
+          const key=m.execution==='Mac'?'macProviderHealth':'providerHealth';
+          save(key,{...get(key,{}),[m.by]:{...get(key,{})[m.by],notice:'Last request failed authentication. Reconnect on '+(m.execution==='Mac'?'the Mac.':'the server.')}});
+        }
       } finally {
         m.finishedAt=now();
         workspace?.clean?.();
@@ -734,10 +742,11 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         phase('Applying');
         try {
           const report=builder.patch.check;
-          if(isMac(project.root)) await mac(project,'apply',{batch,automatic:true,requireChecks:true,report});
+          if(isMac(project.root)) Object.assign(builder.patch,await mac(project,'apply',{batch,automatic:true,requireChecks:true,report,milestones:project.milestones}));
           else applyPatch(project,batch,false,report);
           builder.patch.state='applied';
           builder.patch.automatic=true;
+          builder.activity?.push('Applied after independent approval');
           delete r.draftId;
         } catch(e){
           builder.patch.state='pending';
@@ -967,6 +976,8 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         p.write &&
         !!p.root &&
         (!existing || existing.root === p.root || isMac(p.root));
+      const policy=bridge?.info().shares.find(s=>s.root===p.root)?.milestones;
+      p.milestones=policy && (!existing || existing.root===p.root) && p.permission==='trusted' && p.milestones===policy ? policy : undefined;
       p.autoRepair = p.autoCheck && p.autoRepair === true;
       p.connections = p.connections || [];
       if (p.id) {

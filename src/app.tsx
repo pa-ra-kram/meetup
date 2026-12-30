@@ -61,7 +61,7 @@ import {
   taskStates,
   taskOwners,
 } from '../core.mjs';
-import { ModelRow, type Catalog, type Choices } from './Models';
+import { ModelSettings, type Choices } from './Models';
 import { LanAccount, lan, signOut, lockScreen } from './LanAccount';
 import { ProfilePicker } from './Profiles';
 import { modelTask } from '../model-policy.mjs';
@@ -110,11 +110,6 @@ function ProposalVersion({ patch }: { patch: Obj }) {
 }
 
 const labels: Record<string, string> = people;
-const clientNames: Record<string, string> = {
-  chatgpt: 'Codex CLI',
-  gemini: 'Antigravity CLI',
-  claude: 'Claude Code',
-};
 const providers = ['chatgpt', 'gemini', 'claude'];
 const time = (at: number) => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 function Meetup() {
@@ -149,8 +144,6 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
   const [updateStep, setUpdateStep] = useState('');
   const [outdated, setOutdated] = useState(false);
   const initialRelease = useRef<string | undefined>(undefined);
-  const [catalog, setCatalog] = useState<Catalog>({});
-  const [loadingModels, setLoadingModels] = useState(false);
   const [paths, setPaths] = useState<string[]>([]),
     [cursor, setCursor] = useState(0),
     [choice, setChoice] = useState(0);
@@ -161,16 +154,6 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
   const [independent, setIndependent] = useState(''),
     [review, setReview] = useState('');
   const [once, setOnce] = useState<Choices>();
-  async function loadModels(refresh = false) {
-    setLoadingModels(true);
-    try {
-      setCatalog(await api('models', { refresh,room:active,device:project?.root?.startsWith('mac:')?'mac':'server' }));
-    } catch (e) {
-      fail(e as Error);
-    } finally {
-      setLoadingModels(false);
-    }
-  }
   const [state, S] = useState<State>(),
     [room, R] = useState<Room>(),
     [active, A] = useState(localStorage.getItem(chatKey) || ''),
@@ -179,8 +162,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     [jump, setJump] = useState<Obj>(),
     [archive, AR] = useState(false),
     [expanded, E] = useState<string[]>([]);
-  const [note, N] = useState(false),
-    [health, J] = useState<Obj>({});
+  const [note, N] = useState(false);
   const [draft, D] = useState(''),
     [files, F] = useState<Obj[]>([]),
     [quote, U] = useState<Obj>(),
@@ -574,12 +556,6 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
         effort: once?.effort ?? settings.effort,
         temporary: !!once,
       });
-      void loadModels();
-      J({});
-      void api('status').then(J).catch(e => {
-        J(Object.fromEntries(providers.map(id => [id, 'Unable to check account.'])));
-        fail(e);
-      });
     } else if (key === 'Instructions') open(key, { rules: settings.rules });
     else
       open(key, {
@@ -616,6 +592,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     V((v) => ({
       ...v,
       [k]: value,
+      ...(modal === 'Project' && (k === 'root' || k === 'permission') ? {milestones:''} : {}),
       ...(k === 'root' && modal === 'Project' && v.permission === 'trusted' ? { permission: 'read' } : {}),
     }));
   const field = (key: string, title: string, rows = 0, placeholder = '', type = 'text') => (
@@ -2095,7 +2072,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                 <>
                   {field('title', 'Project name', 0, 'Project name')}
                   <WorkspacePicker mac={mac} root={form.root} choose={root =>
-                    V(v => ({ ...v, root, permission:'read', autoCheck:false, autoRepair:false,
+                    V(v => ({ ...v, root, milestones:'', permission:'read', autoCheck:false, autoRepair:false,
                       connections:(v.connections || []).filter((id:string) => id !== 'mac-freecad') }))} />
                   {!macProject && field('root', lan ? 'Homeserver folder' : 'Local folder', 0, '/Users/.../project')}
                   <ProjectAccess form={form} editField={editField} permissions={permissions} macProject={!!macProject} macFolder={macFolder} />
@@ -2270,75 +2247,8 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                 </>
               )}
               {modal === 'Models' && (
-                <>
-                  <div className="tabs">
-                    <button
-                      className={!form.temporary ? 'selected' : ''}
-                      onClick={() =>
-                        V({ models: settings.models, effort: settings.effort, temporary: false })
-                      }
-                    >
-                      Defaults for all chats
-                    </button>
-                    <button
-                      className={form.temporary ? 'selected' : ''}
-                      onClick={() => editField('temporary', true)}
-                    >
-                      Next message only
-                    </button>
-                  </div>
-                  <p>
-                    {form.temporary
-                      ? 'Applies to the next tagged message in this chat. A note will not use it.'
-                      : 'These choices apply to future messages in all chats.'}{' '}
-                    Auto by task prefers economical models for coding and routine replies, and stronger
-                    models for plans, reviews, research and decisions. It skips models marked as requiring
-                    usage credits and falls back to the provider default. Selecting a model or effort
-                    overrides Auto for that participant.
-                  </p>
-                  {providers.map((id) => (
-                    <div className="model" key={id}>
-                      <div className="row">
-                        <Avatar id={id} />
-                        {labels[id]}
-                        <small>{clientNames[id]}</small>
-                      </div>
-                      {loadingModels && !catalog[id] ? (
-                        <p>Loading models...</p>
-                      ) : (
-                        <ModelRow
-                          id={id}
-                          name={labels[id]}
-                          list={catalog[id] || []}
-                          selection={form as Choices}
-                          change={(model, effort) =>
-                            V((f) => ({
-                              ...f,
-                              models: { ...f.models, [id]: model },
-                              effort: { ...f.effort, [id]: effort },
-                            }))
-                          }
-                        />
-                      )}
-                      <p className={/low quota|limit reached|expired|missing|unable|check |sign in/i.test(health[id]) ? 'warning' : ''}>
-                        {health[id] || 'Checking account...'}
-                      </p>
-                    </div>
-                  ))}
-                  <div className="pair modelChecks">
-                    <button className="secondary" disabled={loadingModels} onClick={() => loadModels(true)}>
-                      <RefreshCw />
-                      {loadingModels ? 'Loading...' : 'Refresh models'}
-                    </button>
-                    <button
-                      className="secondary"
-                      disabled={working}
-                      onClick={() => act(async () => J(await api('status')))}
-                    >
-                      {working ? 'Checking...' : 'Check sign-ins and Gemini quota'}
-                    </button>
-                  </div>
-                </>
+                <ModelSettings key={JSON.stringify([active,project?.workspaceKey])} form={form} V={V}
+                  settings={settings} request={action} device={project?.root?.startsWith('mac:')?'mac':'server'} />
               )}
               {modal === 'Connections' && (
                 <>

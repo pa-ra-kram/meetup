@@ -165,6 +165,7 @@ export function createBridge(digest, changed = () => {}, revoke = () => {}) {
         root: 'mac:' + s.name,
         write: s.write,
         freecad: s.freecad === true, trusted: s.write && s.trusted === true,
+        milestones: s.trusted && ['commit','push-approved'].includes(s.milestones) ? s.milestones : undefined,
       }));
       const offered = body.scopedCad === true && Array.isArray(body.tools) ? body.tools : [];
       const nextHealth = body.protocol === 1 ? readHealth(body.health) : undefined;

@@ -141,7 +141,7 @@ test(
         const job = await device(offer);
         if (!job.id) continue;
         try {
-          const value = await execute(config, job, new AbortController().signal, () => {}, infer);
+          const value = job.op==='accountStatus' ? {claude:'Workstation account'} : await execute(config, job, new AbortController().signal, () => {}, infer);
           await device({ kind: 'result', id: job.id, value });
         } catch (e) {
           await device({ kind: 'result', id: job.id, error: e.message });
@@ -178,7 +178,8 @@ test(
     await assert.rejects(api('project', { project, confirmFolder: project.root }, h), /online Mac/);
     await post('/login', { id: 'default', pin: '0885' });
     const { id: room } = await api('new', { project: p.id });
-    const gitRequest = { room, project: p.id, workspaceKey: p.workspaceKey };
+    assert.equal((await api('providerHealth',{room,device:'mac'})).claude.status,'Workstation account');
+  const gitRequest = { room, project: p.id, workspaceKey: p.workspaceKey };
     for (const op of ['gitFetch', 'gitFiles', 'gitPreview', 'gitCommit', 'gitPush'])
       await assert.rejects(api(op, gitRequest), /Confirm Git access/);
     await assert.rejects(api('gitAdvance', { ...gitRequest, confirm: true, workspaceKey: 'old' }), /project changed/);

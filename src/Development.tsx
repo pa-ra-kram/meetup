@@ -33,6 +33,11 @@ export function Development({
         <summary>
           <strong>{status}</strong>
           <span>{turns[0]?.execution || 'Server'}</span>
+          {patch?.commit && (
+            <span>
+              {patch.pushed ? 'Pushed' : 'Committed'} {patch.commit.slice(0, 8)}
+            </span>
+          )}
           {patch && <span>{patch.files.length} files</span>}
           {check && <span>{check.ok ? 'Checks passed' : 'Check failed'}</span>}
           {!!reviewers.length && (
@@ -50,13 +55,14 @@ export function Development({
         ))}
         {turns.map((m) => (
           <p key={m.id}>
-            {m.by} / {m.role || m.access} / {m.verdict || m.status}
+            {m.by} / {m.reviewFocus || m.role || m.access} / {m.verdict || m.status}
             {m.providerAt && m.startedAt ? ' / setup ' + seconds(m.providerAt - m.startedAt) : ''}
             {m.providerMs ? ' / provider ' + seconds(m.providerMs) : ''}
           </p>
         ))}
         {failed && <p>Check the saved diff and working tree before continuing. No write was replayed.</p>}
       </details>
+      {patch?.gitWarning && <span className="warning">{patch.gitWarning}</span>}
       {latest && (
         <button disabled={busy} onClick={() => inspect(latest.id)}>
           Diff

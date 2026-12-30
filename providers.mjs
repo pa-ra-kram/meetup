@@ -303,7 +303,7 @@ export async function status() {
           return [
             id,
             info.loggedIn && info.authMethod === 'claude.ai'
-              ? 'Claude signed in. Remaining quota unknown.'
+              ? 'Claude login saved. A request is needed to verify the session.'
               : 'Check Claude subscription sign-in',
           ];
         return [id, geminiStatus(info.response)];

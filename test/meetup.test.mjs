@@ -1046,6 +1046,8 @@ test('team workflow has one writer and two independent reviewers of the actual d
   const [builder, a, b] = calls.slice(pos);
   assert.equal(builder.runtime.mode, 'build');
   assert.match(builder.prompt, /only implementer/);
+  assert.match(a.prompt, /Focus on architecture/);
+  assert.match(b.prompt, /Focus on correctness/);
   for (const reviewer of [a, b]) {
     assert.equal(reviewer.runtime.mode, 'plan');
     assert.equal(reviewer.snapshot, 'Proposed');

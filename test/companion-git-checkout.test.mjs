@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { macGit } from '../companion-git.mjs';
+import { macGit,checkpoint } from '../companion-git.mjs';
 
 test('offline Mac checkout advances only to the approved cached commit', async t => {
   const root = fs.mkdtempSync(join(fs.realpathSync(tmpdir()), 'meetup-git-'));
@@ -97,4 +97,32 @@ test('offline publication binds selected file contents, subject, repository and 
   assert.equal(recovered.committed,result.head);
   assert.notEqual(recovered.review,result.review);
   await assert.rejects(run('gitPush', { confirm: true, expected: result, review: result.review }), /clearance/);
+});
+
+test('automatic milestones require a clean pinned base and exact verified bytes', async t=>{
+  const root=fs.mkdtempSync(join(fs.realpathSync(tmpdir()),'meetup-milestone-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const git=(...args)=>execFileSync('git',args,{cwd:root,encoding:'utf8'}).trim();
+  git('init','-q','-b','main');
+  git('config','user.name','Fixture');git('config','user.email','test@example.invalid');
+  git('config','commit.gpgSign','false');
+  const write=s=>fs.writeFileSync(join(root,'example.js'),s);
+  write('old');git('add','example.js');git('commit','-qm','Base');
+  git('remote','add','origin','https://github.com/example/fixture.git');
+  git('update-ref','refs/remotes/origin/main','HEAD');
+  git('branch','--set-upstream-to=origin/main','main');
+  const project={id:'sample',root,write:true}, repository='example/fixture';
+  const share={trusted:true,gitSync:repository,gitPublish:{repository,branch:'main',milestones:'commit'}};
+  const signal=new AbortController().signal;
+  const before=await macGit(project,repository,'gitStatus',{},signal,share.gitPublish);
+  write('new\n');
+  const task=(body,mode='commit',state=before)=>checkpoint(project,share,{changes:[{name:'example.js',body}]},mode,signal,()=>['example.js'],state);
+  await assert.rejects(task('new'),/differs/);
+  await assert.rejects(task('new\n','push-approved'),/authorized/);
+  await assert.rejects(task('new\n','commit',{...before,unstaged:1}),/authorized/);
+  const result=await task('new\n');
+  assert.equal(result.commit,git('rev-parse','HEAD'));
+  assert.equal(git('status','--porcelain'),'');
+  assert.equal(git('rev-parse','HEAD^'),before.head);
+  assert.equal(result.pushed,undefined);
 });

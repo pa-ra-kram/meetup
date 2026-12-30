@@ -7,7 +7,13 @@ const login: Record<string, string> = {
   gemini: 'agy login',
 };
 type Report = Record<string, { status: string; last?: number; notice?: string }>;
-export function ProviderHealth({ check,device='Server' }: { device?:string; check: () => Promise<Report> }) {
+export function ProviderHealth({
+  check,
+  device = 'Server',
+}: {
+  device?: string;
+  check: () => Promise<Report>;
+}) {
   const [data, setData] = useState<Report>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -25,12 +31,8 @@ export function ProviderHealth({ check,device='Server' }: { device?:string; chec
               <button onClick={() => setHelp(help === id ? '' : id)}>Reconnect</button>
             </div>
             {entry && <p>{entry.status}</p>}
-            {entry?.last && (
-              <small>
-                Last reply on this host {new Date(entry.last).toLocaleString()}
-                {entry.notice && ' / ' + entry.notice}
-              </small>
-            )}
+            {entry?.notice && <p className="warning">{entry.notice}</p>}
+            {entry?.last && <small>Last reply on this host {new Date(entry.last).toLocaleString()}</small>}
             {help === id && (
               <p>
                 In Terminal on the host, sign in as the service user. Run <code>{login[id]}</code> and

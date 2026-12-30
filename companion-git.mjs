@@ -46,6 +46,7 @@ export function validateSync(op, current, expected) {
   if (!current.repository || !expected ||
       ['branch', 'head', 'upstream', 'target', 'repository'].some(k => current[k] !== expected[k]))
     throw Error('Git settings or revisions changed. Refresh Mac Git status.');
+  if (current.branch==='meetup-local') throw Error('Private branch is local only.');
   if (op === 'gitFetch') return;
   if (['gitFiles', 'gitPreview', 'gitCommit', 'gitRecover', 'gitPush'].includes(op)) {
     if (!current.publish || !oid.test(current.target) || !oid.test(current.head) ||
@@ -73,7 +74,7 @@ export async function macGit(project, repository, op, args, signal, publication,
         ...(params[0] === 'config' ? [] : ['-c', 'core.hooksPath=/dev/null']),
         '-c', 'submodule.recurse=false', '-c', 'http.followRedirects=false', ...params],
         { cwd, env: environment, signal, timeout: 25000, maxBuffer: 4000000 });
-      return stdout.replace(/\n$/, '');
+      return params[0]==='cat-file' ? stdout : stdout.replace(/\n$/, '');
     } catch {
       signal.throwIfAborted();
       throw Error('Mac Git operation failed. Inspect the checkout and Git configuration locally before retrying.');
@@ -110,6 +111,10 @@ export async function macGit(project, repository, op, args, signal, publication,
     return s;
   }
   const before = await inspect();
+  if (before.branch==='meetup-local') {
+    delete before.publish;
+    delete before.repository;
+  }
   if (op === 'gitStatus') {
     const receipt = reviews.get(cwd);
     if (before.publish && receipt?.commit === before.head && receipt?.expires > Date.now() &&
@@ -229,6 +234,12 @@ async function publish({ project, before, op, args, git, command, env, dir, insp
           !diff || Buffer.byteLength(diff) > 300000 || /^(Binary files |GIT binary patch|(?:old |new |new file |deleted file )?mode (120000|160000))|\uFFFD/m.test(diff))
         throw Error('Review requires a complete text diff of the selected files.');
       await checkRefs();
+      if (args.checkpoint) {
+        for (const {name,body} of args.checkpoint) {
+          const value=await git('cat-file','blob',tree+':'+name);
+          if(value !== body) throw Error('Staged source differs from the verified draft.');
+        }
+      }
       const token = randomUUID();
       reviews.set(root, { token, binding, choice, tree, expires: Date.now() + 600000 });
       return { ...before, diff, review: token };
@@ -290,4 +301,24 @@ export async function pushReviewed(git, checkRefs, { branch, head, target }) {
   } catch {
     throw Error('Push unverified. Check GitHub and the Mac before retrying.');
   }
+}
+
+// A local pin AND explicit project opt-in are required. No staging of
+// pre-existing changes. Reuse the same index, hook and remote protections.
+export async function checkpoint(project,share,batch,mode,signal,inventory,before){
+  if (!share.trusted || !share.gitPublish || !['commit','push-approved'].includes(mode) ||
+      mode!==share.gitPublish.milestones || !before?.publish || before.staged || before.unstaged ||
+      before.conflicts || before.untracked || before.inProgress || before.ahead!==0 || before.behind!==0)
+    throw Error('Automatic publication needs a locally authorized clean, synchronized branch.');
+  const call=(op,args={})=>macGit(project,share.gitSync,op,args,signal,share.gitPublish,inventory);
+  const paths=batch.changes.map(c=>c.name);
+  const args={confirm:true,expected:before,paths,subject:'Save verified workspace changes'};
+  const files=await call('gitFiles',args);
+  if(files.paths.length!==paths.length || files.paths.some(p=>!paths.includes(p)) ||
+      files.unstaged+files.untracked!==paths.length) throw Error('Unexpected checkout changes. Inspect Git.');
+  const {review}=await call('gitPreview',{...args,checkpoint:batch.changes});
+  const commit=await call('gitCommit',{...args,review});
+  if(mode==='commit')return {commit:commit.head};
+  const push=await call('gitPush',{confirm:true,expected:commit,review:commit.review,deploymentConfirmed:true});
+  return {commit:commit.head,pushed:push.verified};
 }
