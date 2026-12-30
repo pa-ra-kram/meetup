@@ -92,5 +92,9 @@ test('offline publication binds selected file contents, subject, repository and 
   assert.equal(git('show', 'HEAD:demo.txt'), 'two');
   assert.equal(git('show', 'HEAD:new.txt'), 'new');
   await assert.rejects(run('gitCommit', { ...args, review }), /changed/);
+  const recovered = await run('gitRecover',{confirm:true,expected:result});
+  assert.match(recovered.commitDiff,/\+two/);
+  assert.equal(recovered.committed,result.head);
+  assert.notEqual(recovered.review,result.review);
   await assert.rejects(run('gitPush', { confirm: true, expected: result, review: result.review }), /clearance/);
 });

@@ -150,14 +150,49 @@ export async function localMcp(id, config, session, request) {
     const available = adapter.catalog(tools);
     if (!request) return available;
     if (!available.some(t => t.name === name)) throw Error('Mac tool unavailable.');
+    // Older MCP builds return only document names. A locally enabled, fixed
+    // inspection runs on the GUI thread. No code, paths or expressions are
+    // accepted from the bridge. Only an identifier validated above can vary.
+    let legacy = false;
+    async function inspectLegacy(tool, args) {
+      if (!['list_documents','get_objects','get_object'].includes(tool)) requireIdentity();
+      const query = [args.doc_name || '', args.obj_name || ''];
+      if (query.some(v => v !== '' && !valid(v))) requireIdentity();
+      const code = [
+        'import json as _meetup_json',
+        'def _meetup_read(app, encode, doc, obj):',
+        '    def identity(d): return dict(Name=d.Name, FileName=d.FileName)',
+        '    if not doc: return [identity(d) for d in app.listDocuments().values()]',
+        '    d = app.getDocument(doc)',
+        '    if not obj: return dict(document=identity(d), objects=[dict(Name=o.Name, TypeId=o.TypeId) for o in d.Objects])',
+        '    o = d.getObject(obj)',
+        '    info = dict(Name=o.Name, TypeId=o.TypeId)',
+        '    if hasattr(o, "Shape") and not o.Shape.isNull():',
+        '        box = o.Shape.BoundBox',
+        '        info["BoundBox"] = {k:getattr(box,k) for k in ("XMin","YMin","ZMin","XMax","YMax","ZMax","XLength","YLength","ZLength")}',
+        '    return dict(document=identity(d), object=info)',
+        'print("MEETUP_READ=" + _meetup_json.dumps(_meetup_read(FreeCAD, _meetup_json, *' + JSON.stringify(query) + ')))',
+      ].join('\n');
+      const answer = await client.callTool({name:'execute_code',arguments:{code,include_screenshot:false}},undefined,{signal});
+      const line = answer.content?.[0]?.text?.trim().split('\n').at(-1)?.replace(/^Output: /,'');
+      if (answer.isError || !line?.startsWith('MEETUP_READ=') || Buffer.byteLength(line)>adapter.maxBytes) requireIdentity();
+      try { return JSON.parse(line.slice('MEETUP_READ='.length)); } catch { requireIdentity(); }
+    }
     const call = async (tool, args) => {
+      if (legacy) return inspectLegacy(tool,args);
       signal.throwIfAborted();
       const schema = tools.find(t => t.name === tool).inputSchema;
       const params = Object.fromEntries(adapter.operations.get(tool).map(k => [k, args[k]]));
       if (schema.properties?.include_screenshot) params.include_screenshot = false;
       const result = await client.callTool({ name: tool, arguments: params }, undefined, { signal });
       signal.throwIfAborted();
-      return decode(result, adapter.maxBytes);
+      const value = decode(result, adapter.maxBytes);
+      if (tool==='list_documents' && Array.isArray(value) && value.length && value.every(valid) &&
+          request.share.identityRead === true && tools.some(t=>t.name==='execute_code' && t.inputSchema?.properties?.include_screenshot)) {
+        legacy=true;
+        return inspectLegacy(tool,args);
+      }
+      return value;
     };
     const text = JSON.stringify(await adapter.inspect(name, input, call, request.share.path, request.allowed));
     if (Buffer.byteLength(text) > adapter.outputBytes) throw Error('Mac inspection output too large.');

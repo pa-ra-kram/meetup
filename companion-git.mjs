@@ -47,10 +47,10 @@ export function validateSync(op, current, expected) {
       ['branch', 'head', 'upstream', 'target', 'repository'].some(k => current[k] !== expected[k]))
     throw Error('Git settings or revisions changed. Refresh Mac Git status.');
   if (op === 'gitFetch') return;
-  if (['gitFiles', 'gitPreview', 'gitCommit', 'gitPush'].includes(op)) {
+  if (['gitFiles', 'gitPreview', 'gitCommit', 'gitRecover', 'gitPush'].includes(op)) {
     if (!current.publish || !oid.test(current.target) || !oid.test(current.head) ||
-        (op !== 'gitPush' && current.head !== current.target) || current.inProgress || current.conflicts || current.staged ||
-        current.behind !== 0 || current.ahead !== (op === 'gitPush' ? 1 : 0))
+        (!['gitRecover','gitPush'].includes(op) && current.head !== current.target) || current.inProgress || current.conflicts || current.staged ||
+        current.behind !== 0 || current.ahead !== (['gitRecover','gitPush'].includes(op) ? 1 : 0))
       throw Error('Publication requires local permission, an idle clean index and a matching upstream base.');
     return;
   }
@@ -127,7 +127,7 @@ export async function macGit(project, repository, op, args, signal, publication,
         await git('rev-parse', '--verify', ref) !== before.target)
       throw Error('Git revisions changed. Refresh Mac Git status.');
   }
-  if (before.publish && ['gitFiles', 'gitPreview', 'gitCommit', 'gitPush'].includes(op)) {
+  if (before.publish && ['gitFiles', 'gitPreview', 'gitCommit', 'gitRecover', 'gitPush'].includes(op)) {
     return publish({ project, before, op, args, git, command, env, dir, inspect, checkRefs, workspacePaths });
   }
   if (op === 'gitFetch') {
@@ -194,6 +194,21 @@ async function publish({ project, before, op, args, git, command, env, dir, insp
   }
   const eligible = new Set(workspacePaths(project).filter(path =>
     !/[\\\u202a-\u202e\u2066-\u2069]/i.test(path) && !/(^|\/)meetup-local(\/|$)/i.test(path)));
+  if (op === 'gitRecover') {
+    if (await git('rev-list', '--parents', '-1', head) !== head + ' ' + target)
+      throw Error('Only one direct child of the upstream commit can be reviewed.');
+    const names = (await git('diff','--no-renames','--name-only','-z',target,head,'--')).split('\0').filter(Boolean);
+    const subject = await git('log','-1','--format=%s',head);
+    selection(names,eligible,subject);
+    if (await git('log','-1','--format=%b',head)) throw Error('Review commits with a body locally.');
+    const diff = await git('diff','--no-color','--no-ext-diff','--no-textconv','--no-renames','--full-index',target,head,'--');
+    if (!diff || Buffer.byteLength(diff)>300000 || /^(Binary files |GIT binary patch|(?:old |new |new file |deleted file )?mode (120000|160000))|\uFFFD/m.test(diff))
+      throw Error('Review this commit locally.');
+    await checkRefs();
+    const token = randomUUID();
+    reviews.set(root,{token,commit:head,subject,binding,expires:Date.now()+600000});
+    return {...before,review:token,committed:head,subject,commitDiff:diff};
+  }
   const paths = (await git('diff', '--no-ext-diff', '--no-textconv', '--name-only', '--diff-filter=M',
     '-z', head, '--') + await git('ls-files', '--others', '--exclude-standard', '-z'))
     .split('\0').filter(path => eligible.has(path));

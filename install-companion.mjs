@@ -60,6 +60,14 @@ if (action === 'init') {
   config.shares[name] = { path: root, write: access === 'review', freecad: !!freecad };
   save(config);
   console.log('Shared folder settings saved. Run install to apply.');
+} else if (action === 'cad-identity') {
+  const [alias, permission] = args;
+  const config = JSON.parse(fs.readFileSync(file));
+  const share = Object.hasOwn(config.shares,alias) && config.shares[alias];
+  if (!share?.freecad || !['on','off'].includes(permission)) throw Error('Use cad-identity <FreeCAD share> on|off');
+  share.identityRead = permission === 'on';
+  save(config);
+  console.log('Fixed FreeCAD identity and bounds inspection saved. Run install to apply.');
 } else if (action === 'git-publish') {
   const [alias, repo, branch] = args;
   const config = JSON.parse(fs.readFileSync(file));

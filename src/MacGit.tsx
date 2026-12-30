@@ -19,6 +19,7 @@ type Status = {
   review?: string;
   diff?: string;
   committed?: string;
+  commitDiff?: string;
   subject?: string;
   verified?: string;
 };
@@ -34,7 +35,7 @@ export function MacGit({ request, disabled, revision, dirty }: {
   const [notice, setNotice] = useState('');
   const [selected, select] = useState<string[]>([]);
   const [subject, setSubject] = useState('');
-  async function run(op: 'gitStatus' | 'gitFetch' | 'gitAdvance' | 'gitFiles' | 'gitPreview' | 'gitCommit' | 'gitPush') {
+  async function run(op: 'gitStatus' | 'gitFetch' | 'gitAdvance' | 'gitFiles' | 'gitPreview' | 'gitCommit' | 'gitRecover' | 'gitPush') {
     if (disabled || pending) return;
     if (op !== 'gitStatus' && !s?.repository) return;
     const destination = 'github.com/' + s?.repository + ' / ' + s?.branch;
@@ -97,7 +98,9 @@ export function MacGit({ request, disabled, revision, dirty }: {
             Fast-forward to cached tip
           </button>
           {s.publish ? <>
-            {!s.committed && <p>{s.ahead ? 'Existing local commits require manual publication.' :
+              {s.commitDiff && <pre style={{maxHeight:'45vh',overflow:'auto'}}>{s.commitDiff}</pre>}
+            {s.ahead === 1 && s.behind === 0 && !s.committed ? <button type="button" disabled={blocked} onClick={()=>run('gitRecover')}>Review existing local commit</button> :
+            !s.committed && <p>{s.ahead ? 'Existing local commits require manual publication.' :
               'Fetch first. A new commit requires no staged files and a branch in sync with its cached tip.'}</p>}
             {!s.diff && !s.committed && <button type="button" className="secondary"
               disabled={blocked || !!s.staged || !!s.conflicts || s.inProgress || s.ahead !== 0 || s.behind !== 0}

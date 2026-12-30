@@ -104,3 +104,24 @@ test('rejects swapped and missing response identities, wrong object and oversize
   data.get_object.payload = 'x'.repeat(512001);
   await assert.rejects(run('get_object'), /oversized/);
 });
+
+test('legacy CAD compatibility requires local opt-in and preserves share identity', async t=>{
+  const {run,share,data,doc,calls}=fixture(t);
+  data.list_documents=['Wing'];
+  await assert.rejects(run('list_documents',{}),/identity/);
+  share.identityRead=true;
+  // A server lacking the screenshot control cannot be used for fixed reads.
+  await assert.rejects(run('get_object',{doc_name:'Wing;quit()',obj_name:'Rib'}), /invalid/);
+  const session=async (_,signal,inspect)=>inspect({
+    listTools:async()=>({tools:['execute_code','list_documents','get_object'].map(name=>({name,inputSchema:{type:'object',properties:{include_screenshot:{type:'boolean'},doc_name:{type:'string'},obj_name:{type:'string'}}}}))}),
+    callTool:async ({name,arguments:a})=>{
+      if(name==='list_documents') return {content:[{type:'text',text:'["Wing"]'}]};
+      assert.equal(a.include_screenshot,false);
+      assert.match(a.code,/def _meetup_read/);
+      return {content:[{type:'text',text:'Output: MEETUP_READ='+JSON.stringify(a.code.includes('"Rib"')?data.get_object:[doc])}]};
+    }
+  });
+  const result=await localMcp('freecad',{freecad:'local'},session,{share,allowed:()=>true,signal:new AbortController().signal,args:{name:'get_object',input:{doc_name:'Wing',obj_name:'Rib'}}});
+  assert.equal(JSON.parse(result).object.name,'Rib');
+  assert.ok(!result.includes('/share/'));
+});

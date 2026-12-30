@@ -1008,7 +1008,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         draft === r.draftId, 'The conversation changed while reading Mac files. Please resend.');
     }
     if (action === 'send') return send(r, b, remoteRefs);
-    if (['gitStatus', 'gitFetch', 'gitAdvance', 'gitFiles', 'gitPreview', 'gitCommit', 'gitPush'].includes(action)) {
+    if (['gitStatus', 'gitFetch', 'gitAdvance', 'gitFiles', 'gitPreview', 'gitCommit', 'gitRecover', 'gitPush'].includes(action)) {
       const p = projectOf(r);
       must(isMac(p?.root) && p.id === b.project && p.workspaceKey === b.workspaceKey,
         'Mac project changed. Reopen Git status.');

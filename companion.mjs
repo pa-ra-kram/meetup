@@ -39,7 +39,7 @@ export function sharesFor(config) {
 const activeRoots = new Map();
 export async function execute(config, job, signal, progress, infer = run) {
   const key = job.root;
-  const syncing = ['gitFetch', 'gitAdvance', 'gitFiles', 'gitPreview', 'gitCommit', 'gitPush'].includes(job.op);
+  const syncing = ['gitFetch', 'gitAdvance', 'gitFiles', 'gitPreview', 'gitCommit', 'gitRecover', 'gitPush'].includes(job.op);
   const state = activeRoots.get(key) || { count: 0, syncing };
   if (state.count && (syncing || state.syncing)) throw Error('Mac folder busy. Refresh and try again.');
   state.count++;
@@ -59,10 +59,10 @@ async function executeJob(config, job, signal, progress, infer) {
   const share = config.shares[name];
   if (!share.path || folder(share.path) !== share.path) throw Error('Mac folder moved.');
   const project = { id, root: share.path, write: share.write === true && job.write === true };
-  if (!project.write && (['apply', 'check', 'gitFetch', 'gitAdvance', 'gitFiles', 'gitPreview', 'gitCommit', 'gitPush'].includes(op) || args.mode === 'build'))
+  if (!project.write && (['apply', 'check', 'gitFetch', 'gitAdvance', 'gitFiles', 'gitPreview', 'gitCommit', 'gitRecover', 'gitPush'].includes(op) || args.mode === 'build'))
     throw Error('This Mac folder is read only.');
   signal.throwIfAborted();
-  if (['gitStatus', 'gitFetch', 'gitAdvance', 'gitFiles', 'gitPreview', 'gitCommit', 'gitPush'].includes(op))
+  if (['gitStatus', 'gitFetch', 'gitAdvance', 'gitFiles', 'gitPreview', 'gitCommit', 'gitRecover', 'gitPush'].includes(op))
     return macGit(project, share.gitSync, op, args, signal, share.gitPublish, workspacePaths);
 
   // Only workstation-produced patches may become drafts or be written back.

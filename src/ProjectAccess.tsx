@@ -1,0 +1,74 @@
+import React from 'react';
+export function ProjectAccess({
+  form,
+  editField,
+  permissions,
+  macProject,
+  macFolder,
+}: {
+  form: Record<string, any>;
+  editField: (key: string, value: any) => void;
+  permissions: Record<string, string>;
+  macProject: boolean;
+  macFolder?: { write: boolean; trusted?: boolean };
+}) {
+  return (
+    <>
+      <label className="field">
+        Project permission
+        <select value={form.permission || ''} onChange={(e) => editField('permission', e.target.value)}>
+          {!form.permission && (
+            <option value="">Ask each turn ({form.write ? 'review changes' : 'read only'})</option>
+          )}
+          {Object.entries(permissions)
+            .filter(([value]) => !macProject || value === 'read' || (value === 'review' && macFolder?.write))
+            .map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+        </select>
+      </label>
+      <p>
+        {form.permission === 'trusted'
+          ? 'Build can apply local edits automatically. Meetup saves a checkpoint for undo and keeps conflicting changes for review.'
+          : form.permission === 'review'
+            ? 'Build prepares a diff. You choose which proposals to apply.'
+            : form.permission === 'read'
+              ? 'Participants can inspect files and request approved FreeCAD and Google Docs reads when enabled. Build and other MCP requests are disabled.'
+              : 'Choose a permission to stop confirming workspace access each turn.'}
+      </p>
+      {form.permission && form.root && (
+        <p>
+          Saving allows addressed participants to inspect a temporary copy of eligible project text files in
+          Plan and Build across all chats in this project. This can share sensitive data with providers. Only
+          select a folder you trust.
+        </p>
+      )}
+      <p>
+        Manual modes stay selected per chat in this browser. For ambiguous requests, Auto can use an
+        additional call to the first recipient to choose a mode. MCP calls and subagents require approval.
+      </p>
+      {form.permission === 'trusted' && (
+        <label className="toggle">
+          <input
+            type="checkbox"
+            checked={!!form.autoCheck}
+            onChange={(e) => editField('autoCheck', e.target.checked)}
+          />
+          Require passing npm tests and build before applying edits. Check output joins the chat.
+        </label>
+      )}
+      {form.permission === 'trusted' && form.autoCheck && (
+        <label className="toggle">
+          <input
+            type="checkbox"
+            checked={!!form.autoRepair}
+            onChange={(e) => editField('autoRepair', e.target.checked)}
+          />
+          Let the builder try one repair after a failed check. This uses extra quota.
+        </label>
+      )}
+    </>
+  );
+}
