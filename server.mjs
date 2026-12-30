@@ -139,6 +139,8 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     notify();
   };
   for (const r of rooms) {
+    for(const m of r.messages) if(m.run && !m.run.finished)
+      Object.assign(m.run,{stage:'Interrupted',finished:now()});
     for (const msg of r.messages)
       if (['pending', 'running'].includes(msg.status)) {
         msg.status = 'stopped';
@@ -340,6 +342,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     persist(r);
     const project = projectOf(r);
     if (user.interpret) {
+      user.routingStarted=now();
       const first = replies[0];
       first.status = 'running';
       first.activity = ['Choosing a workspace mode from the conversation'];
@@ -347,6 +350,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       const choices = await taskChoices(first.by, 'routine', defaultsForTurn, discover);
       const signal = signalGroup.get(first.id).signal;
       const resolved = !signal.aborted && await interpret(infer, user, past, project, choices, signal);
+      user.routingMs=now()-user.routingStarted;
       user.access = resolved || (user.access === 'build' ? 'build' : 'plan');
       user.autoApply = false;
       first.activity.push((resolved ? 'Auto selected ' : 'Routing unavailable. Using ') + user.access);
@@ -363,16 +367,26 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       }
       writers.set(root, r);
     }
-    let reviewFiles;
+    let reviewFiles, reviewAuthor;
+    const phase = stage => {
+      user.run ??= {started:user.at, steps:[]};
+      if(user.run.stage!==stage){
+        user.run.stage=stage;
+        user.run.steps.push({stage,at:now()});
+        persist(r);
+      }
+    };
+    if(user.access==='build') phase('Building');
     const team = mode === 'team' && user.access === 'build' && replies.length > 1;
-    async function speak(m, prior, role) {
+    async function speak(m, prior, role, revisionOf) {
       const current = { ...user, role };
+      if (revisionOf) Object.assign(current,{autoApply:false,delegation:false,reviewDraft:revisionOf.id,correctReview:true});
       if (role === 'reviewer')
         Object.assign(current, {
           access: 'plan',
           autoApply: false,
           delegation: false,
-          reviewDraft: replies[0].patch?.state === 'pending' ? replies[0].id : undefined,
+          reviewDraft: reviewAuthor.id,
         });
       let workspace;
       const ctl = signalGroup.get(m.id);
@@ -380,6 +394,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         if (ctl.signal.aborted) throw Error('Stopped');
         m.status = 'running';
         persist(r);
+        m.startedAt=now();
         m.access = current.access;
         m.role = role;
         const task = modelTask(current.access, current.text, role);
@@ -408,13 +423,15 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
           }
           if (frozen) {
             current.reviewSnapshot = m.snapshot = current.sourceId;
-            if (replies[0].patch.check && replies[0].patch.check.snapshot !== m.snapshot)
+            if (reviewAuthor.patch.check && reviewAuthor.patch.check.snapshot !== m.snapshot)
               throw Error('Review snapshot differs from checked files.');
             current.files = current.files.map((f) =>
               f.ref && reviewFiles instanceof Map && reviewFiles.has(f.name) ? { ...f, text: reviewFiles.get(f.name) } : f,
             );
           }
         }
+        if (revisionOf && (current.sourceId!==revisionOf.patch.sourceSnapshot || !draft))
+          throw Error('Workspace changed since review. Inspect the saved draft.');
         const ctx = context(m.by, r, prior, current, choices, workspace?.paths);
         // A cancelled or failed turn can leave a partial transcript in the CLI.
         if (ctx.resume) {
@@ -425,6 +442,8 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         }
         const prompt = ctx.prompt;
         const activity = (text) => {
+          if(/^Attempting one repair/.test(text)) phase('Repairing');
+          if(/^Checking repaired/.test(text)) phase('Rechecking');
           m.activity ??= [];
           if (m.activity.length < 150 && m.activity.at(-1) !== text) {
             m.activity.push(text);
@@ -459,6 +478,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         let tick = 0;
         let remoteResult;
         let result;
+        m.providerAt=now();
         if (m.execution === 'Mac') {
           activity('Running on paired Mac');
           remoteResult = await mac(project, 'turn', {
@@ -484,6 +504,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
           },
           runtime,
         );
+        m.providerMs=now()-m.providerAt;
         if (ctl.signal.aborted) throw Error('Stopped');
         save('providerHealth', {
           ...get('providerHealth', {}), [m.by]: { last: now(), notice: result.quota },
@@ -496,9 +517,15 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
           });
         }
         if (current.access === 'build') {
-          if (remoteResult) must(!current.autoApply && !project.autoCheck, 'Review Mac changes manually.');
+          if (remoteResult && current.autoApply) must(project.autoCheck && project.permission==='trusted','Automatic Mac edits require verification.');
           let batch = remoteResult?.patch ?? { ...workspace.changes(), project: r.project };
           if (batch.changes.length) {
+            if (revisionOf) {
+              const originals = new Map(draft.batch.changes.map(c=>[c.name,c.body]));
+              if (batch.changes.length!==originals.size || batch.changes.some(c=>!originals.has(c.name) ||
+                (originals.get(c.name)!==c.body && /(^|\/)(?:package(?:-lock)?\.json|(?:tests?|__tests__|spec)(?:\/|\.)|.*\.(?:test|spec)\.|(?:build|check|verify)\.)/i.test(c.name))))
+                throw Error('Reviewer correction exceeded the original files or changed verification. Prior draft preserved.');
+            }
             // Several independent revisions may branch from the same draft.
             // Keep the parent link separate from the sequence number.
             const proposalId = draft?.message.patch.proposalId || draft?.message.id || m.id;
@@ -525,8 +552,9 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
             const clean = !result.warning && !m.warning && !batch.needsReview;
             let verified = !project.autoCheck;
             if (project.autoCheck && clean && single) {
+              phase('Checking');
               try {
-                const repair = project.autoRepair
+                const repair = project.autoRepair && !revisionOf
                   ? async (work, log) =>
                       infer(
                         m.by,
@@ -549,7 +577,10 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
                         },
                       )
                   : undefined;
-                const checked = await verifyEdit({
+                const checked = remoteResult ? await mac(project,'verifyDraft',{
+                  batch,by:m.by,proposal:m.id,model:selectedModel(m.by,choices),effort:m.effort,
+                  repair:!!repair,prompt:repair ? prompt : undefined
+                },ctl.signal,(_,line)=>line&&activity(line)) : await verifyEdit({
                   project,
                   base: workspace.base,
                   batch,
@@ -559,8 +590,9 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
                   activity,
                 });
                 ctl.signal.throwIfAborted();
-                if (checked.batch !== batch) {
+                if (checked.batch && checked.batch !== batch) {
                   batch = checked.batch;
+                  if(remoteResult) remoteResult.sourceSnapshot = checked.report.check.snapshot;
                   saveDraft();
                   result.text += '\n\nRepair after failed checks\n' + checked.response;
                 }
@@ -576,12 +608,13 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
             }
             ctl.signal.throwIfAborted();
             if (team && clean) reviewFiles = remoteResult?.sourceSnapshot ?? proposedFiles(workspace.base, batch);
-            if (current.autoApply && single && clean && verified) {
+            if (current.autoApply && single && clean && verified && !m.warning && !team && !requestFrom(result.text)) {
               m.patch.state = 'applying';
               activity('Saved checkpoint for ' + m.patch.files.join(', '));
               persist(r);
               try {
-                applyPatch(projectOf(r), batch, false, m.patch.check);
+                if(remoteResult) await mac(project,'apply',{batch,automatic:true,requireChecks:true,report:m.patch.check},ctl.signal);
+                else applyPatch(projectOf(r), batch, false, m.patch.check);
                 m.patch.state = 'applied';
                 m.patch.automatic = true;
                 activity('Applied to project: ' + m.patch.files.join(', '));
@@ -638,28 +671,60 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         m.status = ctl.signal.aborted ? 'stopped' : 'failed';
         m.error = e.message;
       } finally {
+        m.finishedAt=now();
         workspace?.clean?.();
         signalGroup.delete(m.id);
         persist(r);
       }
     }
     if (team) {
-      const [builder, ...reviewers] = replies;
-      await speak(builder, past, 'builder');
-      const report = r.messages.find((x) => x.check?.proposal === builder.id);
-      if (
-        builder.status !== 'done' ||
-        !reviewFiles ||
-        (builder.patch?.state === 'pending' && builder.id !== r.draftId)
-      ) {
-        for (const m of reviewers)
-          Object.assign(m, {
-            status: 'stopped',
-            error: 'No clean implementation to review. Check the builder activity and saved diff.',
-          });
-      } else {
-        const prior = [...past, user, builder, ...(report ? [report] : [])];
-        await Promise.all(reviewers.map((m) => speak(m, prior, 'reviewer')));
+      let [builder, ...reviewers] = replies;
+      const turn = async (author, prior, revisionOf) => {
+        reviewFiles=undefined;
+        reviewAuthor=author;
+        await speak(author,prior,'builder',revisionOf);
+        const report=r.messages.find(x=>x.check?.proposal===author.id);
+        if(author.status!=='done' || !reviewFiles || r.draftId!==author.id || author.request){
+          for(const m of reviewers) Object.assign(m,{status:'stopped',error:'No clean implementation to review. Check the saved diff.'});
+          return false;
+        }
+        phase(revisionOf?'Reviewing revision':'Reviewing');
+        const evidence=[...prior,...(revisionOf?[]:[user]),author,...(report?[report]:[])];
+        await Promise.all(reviewers.map(m=>speak(m,evidence,'reviewer')));
+        for(const m of reviewers) m.verdict = m.status==='done' && !m.warning && !m.request && m.snapshot===author.patch.sourceSnapshot
+          ? /^(APPROVE|CHANGES_REQUIRED)$/.exec(m.text.trim().split('\n').at(-1).trim())?.[1] : undefined;
+        return !author.warning && (!project.autoCheck || report?.check.ok);
+      };
+      let ready=await turn(builder,past);
+      if (ready && project.autoRepair && reviewers.every(m=>m.verdict) &&
+          reviewers.some(m=>m.verdict==='CHANGES_REQUIRED') && !user.blind && !user.independent) {
+        phase('Addressing review');
+        const previous=builder;
+        const prior=[...r.messages];
+        const more = replies.map(({by})=>({by,id:uid(),text:'',at:now(),parent:user.id,status:'pending'}));
+        r.messages.push(...more);
+        for(const m of more) signalGroup.set(m.id,new AbortController());
+        [builder,...reviewers]=more;
+        ready=await turn(builder,prior,previous);
+      }
+      const approved=ready && reviewers.every(m=>m.verdict==='APPROVE');
+      if(approved && user.autoApply && builder.patch?.state==='pending' && r.draftId===builder.id){
+        const batch=get('patch/'+builder.id);
+        builder.patch.state='applying';
+        phase('Applying');
+        try {
+          const report=builder.patch.check;
+          if(isMac(project.root)) await mac(project,'apply',{batch,automatic:true,requireChecks:true,report});
+          else applyPatch(project,batch,false,report);
+          builder.patch.state='applied';
+          builder.patch.automatic=true;
+          delete r.draftId;
+        } catch(e){
+          builder.patch.state='pending';
+          builder.warning='Could not apply approved changes. '+e.message;
+        }
+      } else if(!approved && builder.patch?.state==='pending'){
+        builder.warning ||= 'Review incomplete or changes requested. Draft held for inspection.';
       }
     } else if (mode === 'sequential') {
       const buffer = [...past];
@@ -670,6 +735,12 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         if (check) buffer.push(check);
       }
     } else await Promise.all(replies.map((m) => speak(m, past)));
+    if(user.run) {
+      const result = r.messages.findLast(m=>m.parent===user.id && m.patch);
+      const stopped = r.messages.some(m=>m.parent===user.id && ['failed','stopped'].includes(m.status));
+      phase(result?.patch.state==='applied'?'Applied':stopped?'Needs attention':result?'Awaiting review':'No edits');
+      user.run.finished=now();
+    }
     activeControllers.delete(r.id);
   }
   function send(r, b, remoteRefs) {
@@ -780,7 +851,12 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     persist(r);
     if (order.length) {
       jobs.set(r.id, true);
-      reply(r, user, order, b.mode || 'team', past, choices).finally(() => {
+      reply(r, user, order, b.mode || 'team', past, choices).catch(error=>{
+        for(const m of r.messages) if(m.parent===user.id && ['running','pending'].includes(m.status))
+          Object.assign(m,{status:'failed',error:error.message});
+        if(user.run) Object.assign(user.run,{stage:'Needs attention',finished:now()});
+        activeControllers.delete(r.id);
+      }).finally(() => {
         if (writers.get(project?.root) === r) writers.delete(project.root);
         jobs.delete(r.id);
         persist(r);
@@ -846,7 +922,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       if (isMac(selectedFolder)) {
         const share = bridge?.info().shares.find(s => s.root === selectedFolder);
         must(share && bridge.info().online, 'Choose an online Mac folder.');
-        must(p.permission === 'read' || (share.write && p.permission === 'review'),
+        must(p.permission === 'read' || (share.write && (p.permission === 'review' || (share.trusted && p.permission==='trusted'))),
           'Mac projects require read-only or reviewed access.');
         p.root = selectedFolder;
       } else p.root = folder(selectedFolder);
@@ -865,10 +941,10 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         p.write = !!p.write;
       }
       p.autoCheck =
-        p.autoCheck === true &&
-        p.permission === 'trusted' &&
+        (p.autoCheck === true || (isMac(p.root) && p.permission==='trusted')) &&
+        p.write &&
         !!p.root &&
-        (!existing || existing.root === p.root);
+        (!existing || existing.root === p.root || isMac(p.root));
       p.autoRepair = p.autoCheck && p.autoRepair === true;
       p.connections = p.connections || [];
       if (p.id) {
@@ -1013,7 +1089,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       must(isMac(p?.root) && p.id === b.project && p.workspaceKey === b.workspaceKey,
         'Mac project changed. Reopen Git status.');
       if (action === 'gitStatus') return mac(p, action, {});
-      must(p.write && p.permission === 'review' && b.confirm === true && p.workspaceKey,
+      must(p.write && ['review','trusted'].includes(p.permission) && b.confirm === true && p.workspaceKey,
         'Confirm Git access on a reviewed Mac project.');
       const root = p.root;
       must(!jobs.has(r.id) && canWrite(root), busyMessage);

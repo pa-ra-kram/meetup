@@ -29,7 +29,7 @@ export function inventory(config, folder, validShare) {
     try {
       if (folder(share.path) === share.path) {
         fs.accessSync(share.path, fs.constants.R_OK | fs.constants.X_OK);
-        shares.push({ name, write: share.write === true, freecad: share.freecad === true });
+        shares.push({ name, ...(share.trusted === true && share.write === true ? {trusted:true}:{}), write: share.write === true, freecad: share.freecad === true });
         continue;
       }
     } catch {

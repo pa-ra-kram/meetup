@@ -1,0 +1,81 @@
+import React from 'react';
+
+type Entry = Record<string, any>;
+const seconds = (ms: number) => (ms / 1000).toFixed(ms < 10000 ? 1 : 0) + 's';
+
+export function Development({
+  user,
+  messages,
+  busy,
+  inspect,
+  continueRun,
+}: {
+  user?: Entry;
+  messages: Entry[];
+  busy?: boolean;
+  inspect: (id: string) => void;
+  continueRun: (text: string) => void;
+}) {
+  if (!user?.run) return null;
+  const run = user.run,
+    turns = messages.filter((m) => m.parent === user.id);
+  const latest = turns.findLast((m) => m.patch),
+    patch = latest?.patch;
+  const status = run.finished && patch && patch.state !== 'pending' ? patch.state : run.stage;
+  const failed = run.finished && ['Interrupted', 'Needs attention'].includes(run.stage);
+  const check = patch?.check;
+  const reviewers = turns.filter(
+    (m) => m.role === 'reviewer' && m.snapshot && m.snapshot === patch?.sourceSnapshot,
+  );
+  return (
+    <section className="development" aria-label="Development progress">
+      <details>
+        <summary>
+          <strong>{status}</strong>
+          <span>{turns[0]?.execution || 'Server'}</span>
+          {patch && <span>{patch.files.length} files</span>}
+          {check && <span>{check.ok ? 'Checks passed' : 'Check failed'}</span>}
+          {!!reviewers.length && (
+            <span>
+              {reviewers.filter((m) => m.verdict === 'APPROVE').length}/{reviewers.length} approved
+            </span>
+          )}
+          {run.finished && <span>{seconds(run.finished - run.started)}</span>}
+        </summary>
+        {user.routingMs != null && <p>Auto routing {seconds(user.routingMs)}</p>}
+        {run.steps.map((s: Entry, i: number) => (
+          <p key={i}>
+            {s.stage} {run.steps[i + 1] && seconds(run.steps[i + 1].at - s.at)}
+          </p>
+        ))}
+        {turns.map((m) => (
+          <p key={m.id}>
+            {m.by} / {m.role || m.access} / {m.verdict || m.status}
+            {m.providerAt && m.startedAt ? ' / setup ' + seconds(m.providerAt - m.startedAt) : ''}
+            {m.providerMs ? ' / provider ' + seconds(m.providerMs) : ''}
+          </p>
+        ))}
+        {failed && <p>Check the saved diff and working tree before continuing. No write was replayed.</p>}
+      </details>
+      {latest && (
+        <button disabled={busy} onClick={() => inspect(latest.id)}>
+          Diff
+        </button>
+      )}
+      {failed && (
+        <button
+          disabled={busy}
+          onClick={() =>
+            continueRun(
+              '@' +
+                turns[0]?.by +
+                ' Inspect the last interrupted task and the current files. Report completed work and what remains before any edits.',
+            )
+          }
+        >
+          Prepare recovery
+        </button>
+      )}
+    </section>
+  );
+}

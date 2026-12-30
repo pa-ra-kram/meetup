@@ -104,7 +104,7 @@ export function createBridge(digest, changed = () => {}, revoke = () => {}) {
       const abort = () => finish(Error('Stopped'));
       const timer = setTimeout(
         () => finish(Error('Mac timed out. Check the checkout before retrying.')),
-        op === 'turn' ? 960000 : op === 'check' ? 420000 : 60000,
+        op === 'verifyDraft' ? 1400000 : op === 'turn' ? 960000 : op === 'check' ? 420000 : 60000,
       ).unref();
       function finish(error, value) {
         const sent = jobs.get(id)?.sent;
@@ -164,7 +164,7 @@ export function createBridge(digest, changed = () => {}, revoke = () => {}) {
       const list = body.shares.map((s) => ({
         root: 'mac:' + s.name,
         write: s.write,
-        freecad: s.freecad === true,
+        freecad: s.freecad === true, trusted: s.write && s.trusted === true,
       }));
       const offered = body.scopedCad === true && Array.isArray(body.tools) ? body.tools : [];
       const nextHealth = body.protocol === 1 ? readHealth(body.health) : undefined;

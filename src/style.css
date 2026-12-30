@@ -1637,3 +1637,15 @@ article.historyMatch { outline: 2px solid var(--accent); outline-offset: 3px; bo
 .macDevice .quiet { margin: 12px 0 0 -10px; }
 .macHere { color: var(--accent); font-weight: 600; }
 .macAway { color: #984314; font-weight: 600; }
+
+.development {
+  display:flex; gap:12px; align-items:baseline; padding:7px 20px;
+  border-bottom:1px solid color-mix(in srgb,currentColor 13%, transparent);
+  font-size:12px; max-height:32vh; overflow:auto; flex-shrink:0;
+}
+.development details {flex:1; min-width:0}
+.development summary {cursor:pointer; line-height:1.8}
+.development strong {text-transform:capitalize}
+.development span {margin-left:14px; opacity:.8; white-space:nowrap}
+.development p {margin:6px 0}
+.development button {font-weight:600; font-size:12px; text-decoration:underline; background:none;color:inherit;border:0;cursor:pointer}

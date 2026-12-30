@@ -87,7 +87,7 @@ export function workspacePaths(project) {
   if (!root || project.root !== root) throw Error('Select the original project folder.');
   return [...readTree(root).keys()];
 }
-function readTree(root) {
+export function readTree(root) {
   const files = new Map();
   let size = 0;
   for (const name of indexFiles(root)) {

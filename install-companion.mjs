@@ -60,6 +60,14 @@ if (action === 'init') {
   config.shares[name] = { path: root, write: access === 'review', freecad: !!freecad };
   save(config);
   console.log('Shared folder settings saved. Run install to apply.');
+} else if (action === 'trust') {
+  const [alias, permission] = args;
+  const config = JSON.parse(fs.readFileSync(file));
+  const share = Object.hasOwn(config.shares,alias) && config.shares[alias];
+  if (!share?.write || !['on','off'].includes(permission)) throw Error('Use trust <reviewed share> on|off');
+  share.trusted = permission === 'on';
+  save(config);
+  console.log('Trusted development capability saved. Run install, then select Trusted in project settings.');
 } else if (action === 'cad-identity') {
   const [alias, permission] = args;
   const config = JSON.parse(fs.readFileSync(file));

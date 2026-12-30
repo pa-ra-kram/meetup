@@ -217,6 +217,37 @@ test(
     await assert.rejects(run('cad', { name: 'execute_code' }), /Unknown/);
     await assert.rejects(run('apply', { batch: { root: p.root, project: p.id, changes: [] } }), /proposal/);
     await assert.rejects(run('read', { tool: 'files.read', args: { path: '../private' } }), /relative/);
+    if(process.platform==='darwin'){
+      fs.writeFileSync(join(local,'package.json'), JSON.stringify({scripts:{test:'node verify.js',build:'node --check verify.js'}}));
+      fs.writeFileSync(join(local,'verify.js'),"if(require('node:fs').readFileSync('sample.js','utf8')!=='new')process.exit(1)");
+      await save({...p,autoCheck:true});
+      await api('send',{...turn,mode:'parallel',text:'@chatgpt Update sample.js'});
+      const checked=await wait(async()=>{const c=await api('chat',{room});return !c.busy&&c});
+      const result=checked.messages.findLast(m=>m.patch);
+      assert.equal(result.patch.check?.ok,true,result.warning);
+      assert.equal(result.patch.state,'pending');
+      assert.equal(fs.readFileSync(file,'utf8'),'old');
+      const apply=()=>api('patch',{room,id:result.id,confirm:true,reverse:false});
+      fs.writeFileSync(join(local,'other.js'),'drift');
+      await assert.rejects(apply(),/changed/);
+      fs.unlinkSync(join(local,'other.js'));
+      await apply();
+      assert.equal(fs.readFileSync(file,'utf8'),'new');
+      fs.writeFileSync(file,'old');
+      config.shares.example.trusted=true;
+      offer.shares[0].trusted=true;
+      await api('inventory',{room});
+      await wait(async()=> (await api('state')).companion.shares[0].trusted);
+      const trusted=await save({...p,permission:'trusted'});
+      assert.ok(trusted.autoCheck);
+      await api('send',{...turn,workspaceKey:trusted.workspaceKey,mode:'parallel',text:'@chatgpt Fix sample.js'});
+      const auto=await wait(async()=>{const c=await api('chat',{room});return !c.busy&&c});
+      const applied=auto.messages.findLast(m=>m.patch);
+      assert.equal(applied.patch.state,'applied',applied.warning);
+      assert.equal(applied.patch.check.ok,true);
+      assert.equal(fs.readFileSync(file,'utf8'),'new');
+      offer.shares[0].trusted=false;
+    }
     config.shares.example.write = false;
     await assert.rejects(run('gitAdvance', { confirm: true }), /read only/);
     for (const op of ['gitFetch', 'gitFiles', 'gitPreview', 'gitCommit', 'gitPush'])

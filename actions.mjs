@@ -262,7 +262,7 @@ export async function actions(
     check(b.reverse === reverse, 'Review the current diff first.');
     if (remote) {
       check(project.write, 'Mac folder is read only.');
-      await busy(() => remote('apply', {batch, reverse}));
+      await busy(() => remote('apply', {batch, reverse, requireChecks:!!project.autoCheck, report:message.patch.check}));
     } else applyPatch(project, batch, reverse, message.patch.check);
     if (r.draftId === message.id) delete r.draftId;
     message.patch.state = reverse ? 'undone' : 'applied';

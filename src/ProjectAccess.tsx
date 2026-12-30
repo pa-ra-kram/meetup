@@ -21,7 +21,7 @@ export function ProjectAccess({
             <option value="">Ask each turn ({form.write ? 'review changes' : 'read only'})</option>
           )}
           {Object.entries(permissions)
-            .filter(([value]) => !macProject || value === 'read' || (value === 'review' && macFolder?.write))
+            .filter(([value]) => !macProject || value === 'read' || (value === 'review' && macFolder?.write) || (value === 'trusted' && macFolder?.trusted))
             .map(([value, label]) => (
               <option key={value} value={value}>
                 {label}
@@ -49,24 +49,26 @@ export function ProjectAccess({
         Manual modes stay selected per chat in this browser. For ambiguous requests, Auto can use an
         additional call to the first recipient to choose a mode. MCP calls and subagents require approval.
       </p>
-      {form.permission === 'trusted' && (
+      {macProject && macFolder?.write && !macFolder.trusted && <p>For trusted development, enable trust for this share on the Mac first.</p>}
+      {form.permission !== 'read' && form.permission && (
         <label className="toggle">
           <input
             type="checkbox"
-            checked={!!form.autoCheck}
+            disabled={macProject && form.permission==='trusted'}
+            checked={(macProject && form.permission==='trusted') || !!form.autoCheck}
             onChange={(e) => editField('autoCheck', e.target.checked)}
           />
-          Require passing npm tests and build before applying edits. Check output joins the chat.
+          Run npm tests and build automatically. Require both to pass before applying edits. Check output joins the chat.
         </label>
       )}
-      {form.permission === 'trusted' && form.autoCheck && (
+      {form.permission !== 'read' && (form.autoCheck || (macProject && form.permission==='trusted')) && (
         <label className="toggle">
           <input
             type="checkbox"
             checked={!!form.autoRepair}
             onChange={(e) => editField('autoRepair', e.target.checked)}
           />
-          Let the builder try one repair after a failed check. This uses extra quota.
+          Allow one check repair and one revision for reviewer findings. Each revision runs checks again and uses extra quota.
         </label>
       )}
     </>

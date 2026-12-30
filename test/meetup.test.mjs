@@ -28,6 +28,10 @@ async function fake(id, prompt, settings, images, signal, update, runtime = {}) 
         ? fs.readFileSync(join(runtime.dir, 'note.txt'), 'utf8')
         : undefined,
   });
+  if(runtime.mode==='build' && prompt.includes('Address only substantiated findings')){
+    fs.writeFileSync(join(runtime.dir,'note.txt'),'Corrected');
+    return {text:'Corrected'};
+  }
   if (runtime.repair) {
     if (prompt.includes('REWRITE_SUITE')) fs.writeFileSync(join(runtime.dir, 'verify.js'), 'process.exit(0)');
 
@@ -60,6 +64,7 @@ async function fake(id, prompt, settings, images, signal, update, runtime = {}) 
   if (prompt.endsWith('SUGGEST"}'))
     return { text: 'Suggested task: {"id":"T1","status":"Review","detail":"Check the diff"}' };
   if (prompt.endsWith('keyboard shortcuts?"}')) return { text: 'I can implement the shortcut handler.' };
+  if (runtime.mode==='plan' && prompt.includes('independent reviewer.')) return {text:prompt.includes('HOLD_FOR_REVIEW')?'CHANGES_REQUIRED':'APPROVE'};
   if (runtime.persistent) return { text: 'Saved reply', session: 'fixture-123' };
   update('Thinking');
   return { text: 'From ' + id + ' @claude' };
@@ -1667,4 +1672,26 @@ test('Google Docs reads require project and participant access even in read-only
     assert.deepEqual(catalog(p, [c], mode, 'gemini'), []);
     assert.deepEqual(catalog({ ...p, connections: [] }, [c], mode, 'claude'), []);
   }
+});
+
+test('a blocking review holds the draft before any trusted write',async()=>{
+ const {send,file}=await workspaceFixture('trusted');
+ await send('@claude @chatgpt Implement HOLD_FOR_REVIEW',{mode:'team'});
+ const c=await idle();
+ assert.equal(c.messages[1].patch.state,'pending');
+ assert.equal(c.messages[2].verdict,'CHANGES_REQUIRED');
+ assert.equal(fs.readFileSync(file,'utf8'),'Original');
+});
+test('one correction and second review are bounded even on persistent dissent',hostChecks,async()=>{
+ const {send,file,project}=await checkedProject('Proposed');
+ fs.writeFileSync(join(project.root,'verify.js'),'process.exitCode=0');
+ await send('@claude @chatgpt Implement HOLD_FOR_REVIEW',{mode:'team'});
+ const c=await idle();
+ const builders=c.messages.filter(m=>m.role==='builder');
+ assert.equal(builders.length,2);
+ assert.equal(builders[1].patch.check.ok,true);
+ assert.equal(builders[0].patch.state,'superseded');
+ assert.equal(c.draftId,builders[1].id);
+ assert.equal(c.messages.filter(m=>m.verdict==='CHANGES_REQUIRED').length,2);
+ assert.equal(fs.readFileSync(file,'utf8'),'Original');
 });

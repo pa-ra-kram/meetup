@@ -1,6 +1,6 @@
 import React from 'react';
 
-type Share = { root: string; write: boolean; freecad: boolean };
+type Share = { trusted?:boolean; root: string; write: boolean; freecad: boolean };
 type Health = {
   version?: string;
   revision?: string;
@@ -95,7 +95,7 @@ export function MacStatus({
             : mac.online ? 'No folders available.' : 'Waiting for the Mac to connect.'}
         </p>
       )}
-      <p>Choose a workspace in Project settings. Mac edits require your review.</p>
+      <p>Choose a workspace in Project settings. Mac edits require review unless trusted development is enabled locally and in the project.</p>
       {mac.paired && (
         <button
           className="quiet"

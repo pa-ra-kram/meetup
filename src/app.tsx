@@ -1,3 +1,4 @@
+import {Development} from './Development';
 import {ProjectAccess} from './ProjectAccess';
 import { GoogleDocs, type GoogleStatus } from './GoogleDocs';
 import { WorkspacePicker, MacStatus, type Companion } from './Mac';
@@ -70,7 +71,7 @@ import './style.css';
 const permissions: Record<string, string> = {
   read: 'Read only',
   review: 'Review changes',
-  trusted: 'Trusted project',
+  trusted: 'Trusted development',
 };
 const modeNames: Record<string, string> = { discuss: 'Discuss', plan: 'Plan', build: 'Build' };
 type Obj = Record<string, any>;
@@ -925,6 +926,8 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
             <MoreHorizontal />
           </IconButton>
         </header>
+        <Development user={lastUser} messages={cur.messages} busy={cur.busy} inspect={inspectChanges}
+          continueRun={text=>{if(!draft.trim()&&!files.length){D(text);setAccess('plan');input.current?.focus()}else toast('Save the current draft first.')}} />
         {state.rehearsal && <div className="updateNotice" role="status">Read-only migration preview. Continue chatting on the workstation.</div>}
         {installed && applied && !cur.draftId && !cur.busy && !outdated && !updateStep && (
           <UpdateShortcut key={JSON.stringify([active, project?.workspaceKey, applied.id])}
