@@ -1,3 +1,4 @@
+import {Transfer} from './Transfer';
 import { AlertToggle, Alerts, Schedule } from './Schedule';
 import { Workbench } from './Workbench';
 import { Brief } from './Brief';
@@ -80,6 +81,7 @@ const permissions: Record<string, string> = {
 const modeNames: Record<string, string> = { discuss: 'Discuss', plan: 'Plan', build: 'Build' };
 type Obj = Record<string, any>;
 type Room = {
+  imported?: {key:string};
   id: string;
   title: string;
   rules: string;
@@ -989,7 +991,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                       <b>{author(m.by)}</b>
                       {m.execution && <span className="flag">{m.execution}</span>}
                       <time>{time(m.at)}</time>
-                      {m.historical && <span className="flag">Historical</span>}
+                      {m.historical && <span className="flag">{cur.imported?.key.startsWith('codex/')?'Codex history':'Historical'}</span>}
                       {!m.historical && m.by === 'user' && !m.targets?.length && <span className="flag">Note</span>}
                       {developer && m.access && (m.access !== 'discuss' || (m.automatic && m.targets?.length > 0)) && (
                         <span className="flag">
@@ -1564,7 +1566,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
               {modal==='Workspace'&&project&&<>{profileId==='default'&&project.write&&<Schedule room={cur} project={project} request={action}/>}<Workbench key={active+project.workspaceKey} room={cur} project={project} request={action} attach={name=>{D(v=>v+' #'+name+' ');close();input.current?.focus()}}/></>}
               {modal === 'Project brief' && project&& <Brief key={active} project={project} request={action} select={select}/>}
               {modal === 'Work inbox' && <><AlertToggle profile={profileId}/><Inbox rooms={rooms} projects={projects} select={select} /></>}
-              {modal === 'Chat backups' && <Backups api={api} refresh={refresh} />}
+              {modal === 'Chat backups' && <>{profileId==='default'&&<Transfer projects={state.projects} api={api} refresh={refresh} select={select}/>}<Backups api={api} refresh={refresh} /></>}
               {modal === 'Changes' && (
                 <>
                   <div className="boardHead">

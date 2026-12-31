@@ -1,3 +1,4 @@
+import {transferPlan} from './transfer.mjs';
 import { handoffNote,publishNote } from './handoff.mjs';
 import { scheduleCheck,runDue } from './schedule.mjs';
 import { assignments } from './coordination.mjs';
@@ -1157,6 +1158,20 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       if (!b.details) return [...new Set(index.search(rooms, b, -1).map(x => x.room))];
       const hits = index.search(rooms, b, 41);
       return { hits: hits.slice(0, 40), more: hits.length > 40 };
+    }
+    if(action==='importChats'){
+      must(!prefix,'Use the owner profile to import.');
+      const p=projects.find(p=>p.id===b.project);
+      const {preview,copies}=transferPlan(b.bundle,p,rooms);
+      if(!b.confirm)return preview;
+      must(b.confirm===true&&b.revision===preview.revision&&copies.length,'Preview changed or already imported.');
+      db.exec('BEGIN');
+      try{
+        for(const copy of copies)index.persist(copy,()=>save('room/'+copy.id,copy));
+        db.exec('COMMIT');
+      }catch(e){db.exec('ROLLBACK');throw e}
+      rooms.push(...copies);notify();
+      return {id:copies[0].id,added:copies.length}
     }
     if (action === 'chatBackups') return backups.list();
     if (action === 'previewChats') return backups.preview(b.id);

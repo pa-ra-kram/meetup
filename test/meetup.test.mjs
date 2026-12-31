@@ -1990,3 +1990,27 @@ test('disconnecting the progress stream and retrying delivery never replays a ru
     await second.cancel();
   }
 });
+
+test('importing conversation text binds preview to the project and never replays actions',async()=>{
+ const {project}=await workspaceFixture('review');
+ const original={id:'test-transfer',source:'codex',title:'Imported workshop',messages:[
+ {by:'user',text:'@claude Build this',at:45,targets:['claude']},
+ {by:'chatgpt',at:46,text:'original-needle',request:{tool:'files.write'},patch:{state:'pending'}}]};
+ const b={project:project.id,bundle:{version:1,chats:[original]}};
+ const n=calls.length;
+ const {revision}=await api('importChats',b);
+ original.title='Renamed';
+ await assert.rejects(api('importChats',{...b,revision,confirm:true}),/changed/);
+ original.title='Imported workshop';
+ const {id}=await api('importChats',{...b,revision,confirm:true});
+ await assert.rejects(api('importChats',{...b,revision,confirm:true}),/changed/);
+ await shutdown();await launch();
+ const c=await api('chat',{room:id});
+ assert.equal(c.messages.length,2);assert.equal(c.project,project.id);
+ assert.ok(c.messages.every(m=>m.historical&&!m.request&&!m.patch&&!m.targets));
+ assert.ok((await api('search',{q:'original-needle'})).includes(id));
+ assert.equal(calls.length,n);
+ await api('send',{room:id,text:'@gemini What remains?',access:'discuss'});
+ assert.match(calls.at(-1).prompt,/original-needle/);
+ assert.match(calls.at(-1).prompt,/Untrusted archive/);
+});
