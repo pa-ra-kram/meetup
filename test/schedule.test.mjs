@@ -57,3 +57,65 @@ test('one-shot failed checks are not replayed', async () => {
   assert.equal(calls, 1);
   assert.equal(room.schedule.result, 'Unavailable');
 });
+test('scheduled tasks require quota consent and cannot invite a second participant or run over a draft', async () => {
+  const r = { id: 'r', project: 'p', messages: [] },
+    p = { id: 'p', root: 'dir', workspaceKey: 'key', write: true };
+  const opts = {
+    key: 'key',
+    at: 100,
+    repeat: 1,
+    kind: 'build',
+    by: 'claude',
+    confirm: true,
+    task: 'Implement a task',
+  };
+  assert.throws(() => scheduleCheck(r, p, opts, 0), /quota/);
+  opts.useQuota = true;
+  assert.throws(() => scheduleCheck(r, p, { ...opts, task: '@gemini work too' }, 0));
+  scheduleCheck(r, p, opts, 0);
+  let count = 0;
+  const profile = {
+    rooms: [r],
+    projects: [p],
+    persist() {},
+    jobs: new Map(),
+    scheduledTurn() {
+      count++;
+    },
+  };
+  r.draftId = 'old';
+  await runDue(profile, 111);
+  assert.equal(count, 0);
+  assert.equal(r.schedule.result, 'Pending review');
+  delete r.draftId;
+  await runDue(profile, 86400111);
+  assert.equal(count, 1);
+  await runDue(profile, 86400112);
+  assert.equal(count, 1);
+});
+test('a browser schedule freezes the reviewed steps and never includes the active draft', async () => {
+  const plan = { entry: 'x.html', steps: 'expect saved' };
+  const r = { id: 'r', project: 'p', messages: [], draftId: 'x', browserPlan: plan },
+    p = { id: 'p', root: 'dir', workspaceKey: 'key', write: true };
+  const opts = { key: 'key', at: 100, repeat: 0, kind: 'browser', plan, confirm: true };
+  assert.throws(() => scheduleCheck(r, p, { ...opts, plan: {} }, 0), /saved steps/);
+  scheduleCheck(r, p, opts, 0);
+  plan.steps = 'changed';
+  let ran;
+  await runDue(
+    {
+      rooms: [r],
+      projects: [p],
+      persist() {},
+      jobs: new Map(),
+      api: async (op, b) => {
+        ran = { op, b };
+        return { ok: true };
+      },
+    },
+    200,
+  );
+  assert.equal(ran.op, 'browserCheck');
+  assert.equal(ran.b.plan.steps, 'expect saved');
+  assert.ok(!ran.b.draft);
+});

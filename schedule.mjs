@@ -1,3 +1,4 @@
+import { recipients, ids } from './core.mjs';
 const day = 86400000;
 export function scheduleCheck(r, p, b, now = Date.now()) {
   if (b.cancel) {
@@ -17,10 +18,31 @@ export function scheduleCheck(r, p, b, now = Date.now()) {
     ![0, 1, 7].includes(b.repeat)
   )
     throw Error('Choose a future time within a year for a writable project.');
-  r.schedule = { at: b.at, repeat: b.repeat, key: p.workspaceKey, project: p.id };
+  const kind = b.kind ?? 'verify';
+  if (!['verify', 'browser', 'plan', 'build'].includes(kind)) throw Error('Unknown scheduled job.');
+  const job = { kind, at: b.at, repeat: b.repeat, key: p.workspaceKey, project: p.id };
+  if (kind === 'browser') {
+    if (!r.browserPlan || JSON.stringify(r.browserPlan) !== JSON.stringify(b.plan))
+      throw Error('Run the browser check and review the saved steps first.');
+    job.plan = structuredClone(r.browserPlan);
+  }
+  if (kind === 'plan' || kind === 'build') {
+    if (
+      !ids.includes(b.by) ||
+      typeof b.task !== 'string' ||
+      !b.task.trim() ||
+      b.task.length > 4000 ||
+      recipients(b.task).length ||
+      b.useQuota !== true
+    )
+      throw Error('Choose one participant, confirm quota and enter a task without mentions.');
+    job.by = b.by;
+    job.task = b.task.trim();
+  }
+  r.schedule = job;
 }
 // Mark the occurrence consumed before launch. Never replay interrupted commands.
-export async function runDue({ rooms, projects, jobs, persist, api }, now = Date.now()) {
+export async function runDue({ rooms, projects, jobs, persist, api, scheduledTurn }, now = Date.now()) {
   const r = rooms.find((r) => r.schedule?.at && r.schedule.at <= now && !jobs.has(r.id));
   if (!r) return;
   const s = r.schedule,
@@ -35,7 +57,27 @@ export async function runDue({ rooms, projects, jobs, persist, api }, now = Date
   s.result = 'Checking';
   persist(r);
   try {
-    const out = await api('check', { room: r.id, command: 'verify' });
+    if (s.kind === 'plan' || s.kind === 'build') {
+      if (r.draftId || r.messages.some((m) => m.patch?.state === 'pending' || (m.request && !m.executed))) {
+        s.result = 'Pending review';
+        s.finished = Date.now();
+        persist(r);
+        return;
+      }
+      scheduledTurn(r, s);
+      return; // Completion is recorded by the run's finalizer.
+    }
+    const out =
+      s.kind === 'browser'
+        ? await api('browserCheck', {
+            room: r.id,
+            project: p.id,
+            key: s.key,
+            plan: s.plan,
+            confirm: true,
+            scheduled: true,
+          })
+        : await api('check', { room: r.id, command: 'verify' });
     s.result = out.ok ? 'Passed' : 'Failed';
     s.snapshot = out.snapshot;
   } catch {

@@ -23,7 +23,7 @@ export function workSummary(r, busy) {
         : state || (r.schedule?.at ? 'Scheduled' : 'Finished'),
     lead: user?.targets[0],
     pending: awaiting.map((m) => m.id),
-    needs: !!needs || ['Failed', 'Interrupted', 'Access changed', 'Unavailable'].includes(r.schedule?.result),
+    needs: !!needs || ['Failed', 'Interrupted', 'Access changed', 'Unavailable', 'Pending review'].includes(r.schedule?.result),
     device: run?.device,
     closed: run?.finished,
   };

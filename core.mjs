@@ -190,7 +190,7 @@ export function route(text, history, note = false, continueLast = true) {
   const tags = recipients(text);
   // A partial or mistyped tag must never fall through to the previous recipient.
   if (tags.length || !continueLast || /(?:^|\s)@/.test(text)) return tags;
-  const last = history.findLast((m) => m.by === 'user' && m.targets?.length);
+  const last = history.findLast((m) => m.by === 'user' && !m.scheduled && m.targets?.length);
   return last?.targets.length === 1 ? [last.targets[0]] : [];
 }
 export function completion(text, cursor) {

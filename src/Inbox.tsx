@@ -72,7 +72,7 @@ export function Inbox({
           <button key={'scheduled' + r.id} onClick={() => select(r.id)}>
             <span>
               {r.title}
-              <small>Scheduled check</small>
+              <small>Scheduled / {r.schedule.kind||'verify'}</small>
             </span>
             <b>{new Date(r.schedule.at).toLocaleString()}</b>
           </button>

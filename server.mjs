@@ -908,7 +908,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       user.run.finished=now();
     }
   }
-  function send(r, b, remoteRefs, previousRun) {
+  function send(r, b, remoteRefs, previousRun, schedule) {
     if (b.requestId !== undefined) {
       must(typeof b.requestId === 'string' && /^[0-9a-f-]{36}$/.test(b.requestId), 'Invalid request ID.');
       const original = r.messages.find(m => m.by === 'user' && m.requestId === b.requestId);
@@ -939,7 +939,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     const choice = workspaceMode(b, previous, project, order);
     const { access, automatic } = choice;
     if(b.mode==='worktrees')must(order.length>1&&access==='build'&&!b.flow&&!b.blind&&!b.independent&&!b.delegation&&!r.draftId,'Parallel worktrees require multiple writers, Build and a clean draft selection.');
-    const autoApply = !previousRun && choice.autoApply && (!r.draftId || !!b.blind);
+    const autoApply = !schedule && !previousRun && choice.autoApply && (!r.draftId || !!b.blind);
     const interpret = needsInterpretation(b, choice, project, order);
     if (isMac(project?.root) && order.length && (interpret || access !== 'discuss')) {
       must(bridge?.info().online, 'Mac offline. Reconnect it before sending a workspace request.');
@@ -1004,6 +1004,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     user.note = !!b.note;
     user.targets = order;
     user.mode = b.mode;
+    if(schedule) user.scheduled=true;
     if(order.length)user.run=startRun(user,project,previousRun);
     user.blind = !!b.blind;
     const compact = autoSummary(r, past, user);
@@ -1033,6 +1034,10 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         activeControllers.delete(r.id);
         if (writers.get(project?.root) === r) writers.delete(project.root);
         jobs.delete(r.id);
+        if(schedule && r.schedule===schedule){
+          schedule.result=user.run.stage;
+          schedule.finished=user.run.finished||now();
+        }
         if(user.run.halt==='revise' && user.run.stage==='Revised'){
           try {
             const text=order.map(id=>'@'+id).join(' ')+' Revise the preceding task. This instruction overrides the prior objective: '+user.run.change;
@@ -1366,7 +1371,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       try{
         const out=!plan.site&&isMac(p.root)?await mac(p,'browserCheck',{plan,batch},ctl.signal):await runBrowser(p,batch,plan,ctl.signal,origin);
         const {screenshot,text,...browserResult}=out;
-        r.browserPlan=plan;
+        if(!b.scheduled)r.browserPlan=plan;
         r.messages.push({id:uid(),by:'tool',at:now(),historical:true,browserResult,
           text:'Browser '+(out.ok?'passed':'failed')+' / '+(out.site||out.snapshot)+'\n'+text});
         r.updated=now();persist(r);return out;
@@ -1599,6 +1604,11 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     rooms,
     projects,
     persist,
+    scheduledTurn(r,s){
+      must(!prefix&&s===r.schedule&&s.key===projectOf(r)?.workspaceKey,'Schedule changed.');
+      send(r,{access:s.kind,text:'@'+s.by+' '+s.task,workspaceKey:s.key,expected:[s.by],
+        mode:'parallel',files:[],blind:true},[],undefined,s);
+    },
     ownsNonce: (state) => (googlePending && googlePending.state === state) || connections.some((c) => c.nonce && c.nonce === state),
     async oauth(u) {
       if (googlePending && googlePending.state === u.searchParams.get('state')) {
