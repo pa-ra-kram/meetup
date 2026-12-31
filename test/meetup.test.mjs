@@ -1746,3 +1746,30 @@ test('revision starts a new draft without increasing permissions or inviting any
  assert.equal(fs.readFileSync(file,'utf8'),'Original');
  assert.match(calls.at(-1).prompt,/Use green instead/);
 });
+
+test('project knowledge pins approved sources and retires old instructions',async()=>{
+ const {project,send}=await workspaceFixture('review');
+ const key=project.workspaceKey;
+ const put=(version,more)=>api('knowledge',{key,version,...more});
+ await api('send',{text:'Historical battery measurement',note:true});
+ const msg=(await api('chat')).messages[0];
+ const source=room;
+ room=(await api('new',{project:project.id})).id;
+ await assert.rejects(put(0,{kind:'source',source,message:msg.id,text:'forged',name:'Cell'}),/exact/);
+ await put(0,{kind:'source',source,message:msg.id,text:msg.text,name:'Cell'});
+ await put(1,{kind:'skill',name:'Inspection',text:'Review tolerances'});
+ await send('@claude Inspect battery');
+ assert.match(calls.at(-1).prompt,/Historical battery measurement/);
+ assert.match(calls.at(-1).prompt,/Review tolerances/);
+ await send('@claude Inspect battery',{blind:true});
+ assert.doesNotMatch(calls.at(-1).prompt,/Historical battery measurement/);
+ const brief=await api('brief');
+ await assert.rejects(put(0,{kind:'retire',id:brief.entries[1].id}),/changed/);
+ await put(2,{kind:'retire',id:brief.entries[1].id});
+ await send('@claude Inspect battery',{blind:true});
+ assert.doesNotMatch(calls.at(-1).prompt,/Review tolerances/);
+ assert.equal(brief.skills.length,1);
+ const other=await workspaceFixture('review');
+ assert.equal((await api('brief')).entries.length,0);
+ await assert.rejects(api('knowledge',{key:other.project.workspaceKey,version:0,kind:'source',source,message:msg.id,text:msg.text,name:'Test'}),/exact/);
+});

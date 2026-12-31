@@ -1,3 +1,4 @@
+import { Brief } from './Brief';
 import { RunControls, Inbox, Evidence } from './Inbox';
 import {Development} from './Development';
 import {ProjectAccess} from './ProjectAccess';
@@ -849,6 +850,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
             <Plug />
             Connections
           </button>
+          {project&&<button className="row" onClick={()=>open('Project brief')}><BookOpen/>Project brief</button>}
           <button className="row" onClick={()=>open('Work inbox')}><ListChecks/>Work inbox <small>{rooms.filter((r:any)=>!r.archived&&(r.busy||r.work?.needs)).length||''}</small></button>
           <button className="row" onClick={() => open('Chat backups')}><Archive />Chat backups</button>
           <button className="userBar" onClick={() => settingsForm('Profile & memory')}>
@@ -1093,6 +1095,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                         <pre>{m.activity.join('\n')}</pre>
                       </details>
                     )}
+                    {m.contextSources?.length>0&&<small>Context / {m.contextSources.map((s:Obj)=>s.name).join(', ')}</small>}
                     {developer && m.snapshot && <small>Review source {m.snapshot.slice(0, 12)}</small>}
                     {m.quota && <div className="warning">{m.quota}</div>}
                     {m.warning && <div className="warning">{m.warning}</div>}
@@ -1544,6 +1547,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
               </IconButton>
             </div>
             <div className="fields">
+              {modal === 'Project brief' && project&& <Brief key={active} project={project} request={action} select={select}/>}
               {modal === 'Work inbox' && <Inbox rooms={rooms} projects={projects} select={select} />}
               {modal === 'Chat backups' && <Backups api={api} refresh={refresh} />}
               {modal === 'Changes' && (
@@ -2483,7 +2487,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                   : 'Cancel'}
               </button>
               {![
-                'Work inbox','Chat backups',
+                'Project brief','Work inbox','Chat backups',
                 'Context',
                 'Connections',
                 'Decisions',

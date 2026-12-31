@@ -47,6 +47,7 @@ export function evidence(r) {
           .filter((x) => x.parent === m.id)
           .map((x) => ({
             participant: x.by,
+          base: x.checkout?.head, references: x.contextSources?.map(s=>s.id),
             role: x.role,
             status: x.status,
             verdict: x.verdict,

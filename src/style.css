@@ -1659,3 +1659,8 @@ article.historyMatch { outline: 2px solid var(--accent); outline-offset: 3px; bo
 .runInbox span {overflow-wrap:anywhere}
 .runInbox small {display:block;margin-top:3px;color:var(--muted)}
 .runInbox b {color:var(--accent);font-size:12px;white-space:nowrap}
+.brief :is(input,select,textarea) {width:100%;margin:5px 0;padding:9px;border:1px solid var(--line);border-radius:8px}
+.brief details {border-bottom:1px solid var(--line);padding:9px 0}
+.brief summary {cursor:pointer;font-weight:500}
+.brief .excerpt {text-align:left;white-space:normal;overflow-wrap:anywhere;display:block;font-size:12px}
+.brief :is(pre,p){white-space:pre-wrap;overflow-wrap:anywhere}

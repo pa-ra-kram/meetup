@@ -1,3 +1,4 @@
+import { projectLibrary, checkout } from './knowledge.mjs';
 import { startRun, workSummary, evidence, controlRun } from './run-log.mjs';
 import { googleClient, beginGoogle, finishGoogle, readGoogle } from './google-docs.mjs';
 import { loadBridge, isMac } from './bridge.mjs';
@@ -109,6 +110,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
   const save = (id, obj) => write.run(prefix + id, JSON.stringify(obj));
   const get = (id, def) =>
     JSON.parse(db.prepare('SELECT value FROM records WHERE id=?').get(prefix + id)?.value || 'null') ?? def;
+  const library=projectLibrary(get,save);
   const settings = get('settings', structuredClone(defaults));
   if (name) {
     settings.name = name;
@@ -223,6 +225,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       };
     }
     const tools = availableTools(project, mode, id, current);
+    const references=library.context(project,current);
     const mayResume =
       (mode==='discuss' ? r.persistent : r.devSessions && !!current.sourceId && !current.role && !current.delegation && !current.quote && current.targets?.length===1) &&
       !current.blind &&
@@ -232,7 +235,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     const key = createHash('sha256')
       .update(
         JSON.stringify([
-          mode, current.deviceEpoch, settings.rules,
+          mode, current.deviceEpoch, references, current.checkout, settings.rules,
           settings.name,
           settings.profile,
           settings.memory,
@@ -253,7 +256,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     const prompt = promptFor(
       id,
       history,
-      { ...current, handoff: handoff(r, project, past, current, get) },
+      { ...current, references, handoff: handoff(r, project, past, current, get) },
       settings,
       project,
       r,
@@ -269,7 +272,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
             ]),
           ]),
     );
-    return { prompt, history, key, resume, persistent: mayResume ? r.id + '-' + id : undefined };
+    return { prompt, history, references, key, resume, persistent: mayResume ? r.id + '-' + id : undefined };
   }
   function prepareFiles(r, b, remoteRefs) {
     const files = filesFrom((b.files || []).filter((f) => !f.ref));
@@ -437,6 +440,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
               discover: defaultsForTurn.models[m.by] || defaultsForTurn.effort[m.by] ? undefined : m.by }, ctl.signal);
             current.sourceId = workspace.snapshot;
             current.deviceEpoch = workspace.epoch;
+            current.checkout=workspace.checkout;
             if (frozen && reviewFiles !== current.sourceId)
               throw Error('Mac files changed since implementation. Request a fresh review.');
           } else {
@@ -444,6 +448,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
               ? copyProject(project, undefined, reviewFiles)
               : copyProject(project, draft?.batch, undefined, r.devSessions ? [prefix,r.id,m.by,current.access] : undefined);
             current.sourceId = snapshotId(workspace.initial);
+            current.checkout=checkout(project.root);
           }
           if (frozen) {
             current.reviewSnapshot = m.snapshot = current.sourceId;
@@ -468,6 +473,8 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
           delete sessions[m.by];
           save(key, sessions);
         }
+        m.contextSources=ctx.references.map(({name,id})=>({name,id}));
+        m.checkout=current.checkout;
         const prompt = ctx.prompt;
         const activity = (text) => {
           if(/^Attempting one repair/.test(text)) phase('Repairing');
@@ -1165,6 +1172,22 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       }
     }
     if (action === 'patch' && b.confirm && projectOf(r)?.root) must(canWrite(projectOf(r).root), busyMessage);
+    if(['brief','knowledge'].includes(action)){
+      const project=must(projectOf(r),'Choose a project first.');
+      if(action==='knowledge'){
+        must(!rooms.some(t=>t.project===project.id&&jobs.has(t.id)),'Wait for project work to finish.');
+        library.update(project,b,rooms);
+        notify();
+        return {};
+      }
+      const result={...library.load(project),skills:library.shelf(),key:project.workspaceKey,
+        recent:rooms.filter(t=>t.project===project.id&&!t.archived).sort((a,b)=>b.updated-a.updated).slice(0,8)
+          .map(t=>({id:t.id,title:t.title,updated:t.updated,work:workSummary(t,jobs.has(t.id))}))};
+      try{
+        result.checkout=isMac(project.root)?await mac(project,'checkout',{}):checkout(project.root);
+      }catch{result.checkout={unavailable:true}}
+      return result;
+    }
     if(action==='evidence')return evidence(r);
     if(action==='control')return controlRun({r,b,group:activeControllers.get(r.id),persist,infer,settings,project:projectOf(r)});
     if (action === 'stop') {

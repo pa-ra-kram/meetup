@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { artifact, pauseForInstall } from './companion-update.mjs';
 import { status } from './providers.mjs';
 import { modelList,providerModels } from './models.mjs';
+import { checkout } from './knowledge.mjs';
 import { verifyEdit } from './team.mjs';
 import { macGit,checkpoint } from './companion-git.mjs';
 import { inventory, monitor, taskCapacity } from './companion-health.mjs';
@@ -88,6 +89,7 @@ async function executeJob(config, job, signal, progress, infer) {
       throw Error('Mac proposal unavailable. Generate a new change.');
     batch = { ...args.batch, root: project.root };
   }
+  if(op==='checkout')return checkout(project.root)||{};
   if (op==='accountStatus') return status();
   if (op==='models') return modelList(!!args.refresh);
   if (op === 'inventory') return workspacePaths(project);
@@ -144,7 +146,7 @@ async function executeJob(config, job, signal, progress, infer) {
   if (op !== 'turn' && op !== 'prepare') throw Error('Unknown Mac operation.');
   if(op==='prepare'){
     const files = proposedFiles(readTree(project.root),batch || {changes:[]});
-    return {epoch,snapshot:snapshotId(files),paths:[...files.keys()],
+    return {epoch,checkout:checkout(project.root),snapshot:snapshotId(files),paths:[...files.keys()],
       catalog: ['chatgpt','gemini','claude'].includes(args.discover)?await providerModels(args.discover):undefined};
   }
   const slot=args.persistent && [root,id,args.persistent,args.by,args.mode,args.model,args.effort];
