@@ -1718,3 +1718,31 @@ test('native sessions resume only with the same source, mode and workspace',asyn
   assert.equal(calls.at(-1).runtime.resume,undefined);
   assert.equal(fs.existsSync(first.dir),false);
 });
+
+test('a question leaves work running and a pause survives restart without replay', async()=>{
+ const {send}=await workspaceFixture('review');
+ await send('@claude WAIT',{access:'discuss'});
+ const user=(await api('chat')).messages[0];
+ await assert.rejects(api('control',{kind:'pause',id:'stale'}),/changed/);
+ await api('control',{kind:'question',text:'are we done?',id:user.id});
+ assert.equal((await api('chat')).busy,true);
+ await api('control',{kind:'pause',id:user.id});
+ await idle();
+ await shutdown();await launch();
+ const chat=await api('chat');
+ assert.equal(chat.messages[0].run.stage,'Paused');
+ assert.equal(chat.messages[0].run.questions[0].answer,'From claude @claude');
+ assert.ok((await api('state')).rooms.find(r=>r.id===room).work.needs);
+ assert.doesNotMatch(JSON.stringify(await api('evidence')),/WAIT|are we done/);
+});
+test('revision starts a new draft without increasing permissions or inviting anyone',async()=>{
+ const {send,file}=await workspaceFixture('trusted');
+ await send('@claude Implement WAIT',{access:'build'});
+ const user=(await api('chat')).messages[0];
+ await api('control',{kind:'revise',text:'Use green instead',id:user.id});
+ const c=await idle();
+ assert.equal(c.messages[2].run.previous,user.id);
+ assert.equal(c.messages[3].patch.state,'pending');
+ assert.equal(fs.readFileSync(file,'utf8'),'Original');
+ assert.match(calls.at(-1).prompt,/Use green instead/);
+});

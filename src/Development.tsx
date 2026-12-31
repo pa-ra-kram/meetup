@@ -17,7 +17,7 @@ export function Development({
   inspect: (id: string) => void;
   continueRun: (text: string) => void;
 }) {
-  if (!user?.run) return null;
+  if (!user?.run || (user.access!=='build' && !user.run.questions && !user.run.halt && user.run.stage!=='Interrupted')) return null;
   const run = user.run,
     turns = messages.filter((m) => m.parent === user.id);
   const latest = turns.findLast((m) => m.patch),
@@ -57,6 +57,7 @@ export function Development({
         ))}
         {failed && <p>Check the saved diff and working tree before continuing. No write was replayed.</p>}
       </details>
+      {run.error && <span className="warning">{run.error}</span>}
       {patch?.gitWarning && <span className="warning">{patch.gitWarning}</span>}
       {latest && (
         <button disabled={busy} onClick={() => inspect(latest.id)}>

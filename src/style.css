@@ -1649,3 +1649,13 @@ article.historyMatch { outline: 2px solid var(--accent); outline-offset: 3px; bo
 .development span {margin-left:14px; opacity:.8; white-space:nowrap}
 .development p {margin:6px 0}
 .development button {font-weight:600; font-size:12px; text-decoration:underline; background:none;color:inherit;border:0;cursor:pointer}
+.steer,.sideQuestions {background:var(--soft);padding:6px 10px;border-radius:10px;margin:6px auto;max-width:920px;font-size:13px}
+.steer {display:flex;align-items:center;flex-wrap:wrap}
+.steer strong {color:var(--accent);margin-right:auto}
+.steer button {padding:6px 8px}
+.sideQuestions {max-height:18vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+.sideQuestions summary {cursor:pointer;color:var(--accent)}
+.runInbox button {display:flex;justify-content:space-between;width:100%;text-align:left;border-bottom:1px solid var(--line);padding:13px 8px}
+.runInbox span {overflow-wrap:anywhere}
+.runInbox small {display:block;margin-top:3px;color:var(--muted)}
+.runInbox b {color:var(--accent);font-size:12px;white-space:nowrap}

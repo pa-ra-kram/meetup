@@ -1,3 +1,4 @@
+import { RunControls, Inbox, Evidence } from './Inbox';
 import {Development} from './Development';
 import {ProjectAccess} from './ProjectAccess';
 import { GoogleDocs, type GoogleStatus } from './GoogleDocs';
@@ -848,6 +849,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
             <Plug />
             Connections
           </button>
+          <button className="row" onClick={()=>open('Work inbox')}><ListChecks/>Work inbox <small>{rooms.filter((r:any)=>!r.archived&&(r.busy||r.work?.needs)).length||''}</small></button>
           <button className="row" onClick={() => open('Chat backups')}><Archive />Chat backups</button>
           <button className="userBar" onClick={() => settingsForm('Profile & memory')}>
             <Avatar id="user" name={settings.name} />
@@ -1247,6 +1249,9 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
           )}
         </section>
         <div className="bottom">
+          <RunControls key={lastUser?.id} user={lastUser} busy={!!cur.busy} draft={draft} clear={()=>D(v=>v===draft?'':v)} hasFiles={!!files.length}
+            prepare={text=>{if(draft||files.length)return toast('Save your draft first.');D(text);setAccess('plan');input.current?.focus()}}
+            request={action} fail={fail} />
           <div
             className="composer"
             onDragOver={(e) => e.preventDefault()}
@@ -1324,7 +1329,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
               rows={1}
               aria-label="Message"
               placeholder={
-                note ? 'Write a note without notifying anyone...' : 'Write a message or type @ to mention...'
+                cur.busy ? 'Ask a question or change the active task above...' : note ? 'Write a note without notifying anyone...' : 'Write a message or type @ to mention...'
               }
               readOnly={sending}
               value={draft}
@@ -1539,6 +1544,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
               </IconButton>
             </div>
             <div className="fields">
+              {modal === 'Work inbox' && <Inbox rooms={rooms} projects={projects} select={select} />}
               {modal === 'Chat backups' && <Backups api={api} refresh={refresh} />}
               {modal === 'Changes' && (
                 <>
@@ -2160,6 +2166,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                     <Download />
                     Export transcript
                   </button>
+                  <Evidence request={action} fail={fail} />
                 </>
               )}
               {modal === 'Profile & memory' && (
@@ -2476,7 +2483,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                   : 'Cancel'}
               </button>
               {![
-                'Chat backups',
+                'Work inbox','Chat backups',
                 'Context',
                 'Connections',
                 'Decisions',

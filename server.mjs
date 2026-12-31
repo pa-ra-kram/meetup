@@ -1,3 +1,4 @@
+import { startRun, workSummary, evidence, controlRun } from './run-log.mjs';
 import { googleClient, beginGoogle, finishGoogle, readGoogle } from './google-docs.mjs';
 import { loadBridge, isMac } from './bridge.mjs';
 import { preflight } from './preflight.mjs';
@@ -147,7 +148,10 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
   };
   for (const r of rooms) {
     for(const m of r.messages) if(m.run && !m.run.finished)
-      Object.assign(m.run,{stage:'Interrupted',finished:now()});
+      {
+        for(const q of m.run.questions||[]) if(!q.finished)Object.assign(q,{error:'Interrupted',finished:now()});
+        Object.assign(m.run,{stage:'Interrupted',finished:now()});
+      }
     for (const msg of r.messages)
       if (['pending', 'running'].includes(msg.status)) {
         msg.status = 'stopped';
@@ -326,6 +330,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     rooms: rooms
       .map(({ messages, ...r }) => ({
         ...r,
+        work: workSummary({...r,messages},jobs.has(r.id)),
         count: messages.length,
         busy: jobs.has(r.id),
         preview: messages.at(-1)?.text.slice(0, 45),
@@ -364,11 +369,17 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         first.warning =
           'Auto could not classify the request. Using ' + user.access + ' without automatic writes.';
     }
+    if(user.run?.halt) {
+      for(const m of replies)Object.assign(m,{status:'stopped'});
+      Object.assign(user.run,{stage:user.run.halt==='pause'?'Paused':user.run.halt==='revise'?'Revised':'Stopped',finished:now()});
+      return;
+    }
+    if(user.run)user.run.device=user.access!=='discuss' && isMac(project?.root)?'Mac':'Server';
     if (user.access === 'build') {
       const root = project.root;
       if (!canWrite(root)) {
         for (const m of replies) Object.assign(m, { status: 'stopped', error: busyMessage });
-        activeControllers.delete(r.id);
+        Object.assign(user.run,{stage:'Needs attention',finished:now()});
         return;
       }
       writers.set(root, r);
@@ -383,6 +394,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       }
     };
     if(user.access==='build') phase('Building');
+    else phase(user.access==='plan'?'Inspecting':'Discussing');
     const team = mode === 'team' && user.access === 'build' && replies.length > 1;
     async function speak(m, prior, role, revisionOf) {
       const current = { ...user, role };
@@ -631,6 +643,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
               activity('Saved checkpoint for ' + m.patch.files.join(', '));
               persist(r);
               try {
+                user.run.dispatching=true;
                 if(remoteResult) Object.assign(m.patch,await mac(project,'apply',{batch,automatic:true,requireChecks:true,report:m.patch.check,milestones:project.milestones},ctl.signal));
                 else applyPatch(projectOf(r), batch, false, m.patch.check);
                 m.patch.state = 'applied';
@@ -724,7 +737,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         return !author.warning && (!project.autoCheck || report?.check.ok);
       };
       let ready=await turn(builder,past);
-      if (ready && project.autoRepair && reviewers.every(m=>m.verdict) &&
+      if (ready && !user.run.halt && project.autoRepair && reviewers.every(m=>m.verdict) &&
           reviewers.some(m=>m.verdict==='CHANGES_REQUIRED') && !user.blind && !user.independent) {
         phase('Addressing review');
         const previous=builder;
@@ -736,11 +749,12 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         ready=await turn(builder,prior,previous);
       }
       const approved=ready && reviewers.every(m=>m.verdict==='APPROVE');
-      if(approved && user.autoApply && builder.patch?.state==='pending' && r.draftId===builder.id){
+      if(approved && !user.run.halt && user.autoApply && builder.patch?.state==='pending' && r.draftId===builder.id){
         const batch=get('patch/'+builder.id);
         builder.patch.state='applying';
         phase('Applying');
         try {
+          user.run.dispatching=true;
           const report=builder.patch.check;
           if(isMac(project.root)) Object.assign(builder.patch,await mac(project,'apply',{batch,automatic:true,requireChecks:true,report,milestones:project.milestones}));
           else applyPatch(project,batch,false,report);
@@ -767,12 +781,14 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     if(user.run) {
       const result = r.messages.findLast(m=>m.parent===user.id && m.patch);
       const stopped = r.messages.some(m=>m.parent===user.id && ['failed','stopped'].includes(m.status));
-      phase(result?.patch.state==='applied'?'Applied':stopped?'Needs attention':result?'Awaiting review':'No edits');
+      if(signalGroup.pending)await signalGroup.pending;
+      delete user.run.dispatching;
+      phase(result?.patch.state==='applied'?'Applied':user.run.halt==='pause'?'Paused':user.run.halt==='revise'?'Revised':
+        user.run.halt==='stop'?'Stopped':stopped?'Needs attention':result?'Awaiting review':user.access==='build'?'No edits':'Finished');
       user.run.finished=now();
     }
-    activeControllers.delete(r.id);
   }
-  function send(r, b, remoteRefs) {
+  function send(r, b, remoteRefs, previousRun) {
     if (b.requestId !== undefined) {
       must(typeof b.requestId === 'string' && /^[0-9a-f-]{36}$/.test(b.requestId), 'Invalid request ID.');
       const original = r.messages.find(m => m.by === 'user' && m.requestId === b.requestId);
@@ -802,7 +818,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     const project = projectOf(r);
     const choice = workspaceMode(b, previous, project, order);
     const { access, automatic } = choice;
-    const autoApply = choice.autoApply && (!r.draftId || !!b.blind);
+    const autoApply = !previousRun && choice.autoApply && (!r.draftId || !!b.blind);
     const interpret = needsInterpretation(b, choice, project, order);
     if (isMac(project?.root) && order.length && (interpret || access !== 'discuss')) {
       must(bridge?.info().online, 'Mac offline. Reconnect it before sending a workspace request.');
@@ -862,6 +878,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     user.note = !!b.note;
     user.targets = order;
     user.mode = b.mode;
+    if(order.length)user.run=startRun(user,project,previousRun);
     user.blind = !!b.blind;
     const compact = autoSummary(r, past, user);
     if (compact) r.compact = compact;
@@ -884,10 +901,19 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         for(const m of r.messages) if(m.parent===user.id && ['running','pending'].includes(m.status))
           Object.assign(m,{status:'failed',error:error.message});
         if(user.run) Object.assign(user.run,{stage:'Needs attention',finished:now()});
+      }).finally(async()=>{
+        const group=activeControllers.get(r.id);
+        if(group?.pending)await group.pending;
         activeControllers.delete(r.id);
-      }).finally(() => {
         if (writers.get(project?.root) === r) writers.delete(project.root);
         jobs.delete(r.id);
+        if(user.run.halt==='revise' && user.run.stage==='Revised'){
+          try {
+            const text=order.map(id=>'@'+id).join(' ')+' Revise the preceding task. This instruction overrides the prior objective: '+user.run.change;
+            if(projectOf(r)!==project||project?.workspaceKey!==user.workspaceKey)throw Error('Workspace changed.');
+            send(r,{text,mode:user.mode,access:user.access,once:choices,workspaceKey:user.workspaceKey,expected:order,files:[]},[],user.id);
+          }catch(e){Object.assign(user.run,{stage:'Needs attention',error:e.message});}
+        }
         persist(r);
       });
     }
@@ -1139,7 +1165,11 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       }
     }
     if (action === 'patch' && b.confirm && projectOf(r)?.root) must(canWrite(projectOf(r).root), busyMessage);
+    if(action==='evidence')return evidence(r);
+    if(action==='control')return controlRun({r,b,group:activeControllers.get(r.id),persist,infer,settings,project:projectOf(r)});
     if (action === 'stop') {
+      const run=r.messages.findLast(m=>m.by==='user')?.run;
+      if(!b.id&&run&&!run.finished)run.halt='stop';
       for (const [id, ctl] of activeControllers.get(r.id) || []) if (!b.id || id === b.id) ctl.abort();
       return {};
     }
