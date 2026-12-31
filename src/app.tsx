@@ -1,3 +1,4 @@
+import { AccountMenu, ChatMenu, ComposeMenu } from './Controls';
 import {Transfer} from './Transfer';
 import { AlertToggle, Alerts, Schedule } from './Schedule';
 import { Workbench } from './Workbench';
@@ -18,12 +19,9 @@ import { createRoot } from 'react-dom/client';
 import { Transcript, Markup } from './Transcript';
 import {
   Plus,
-  Paperclip,
   Square,
   ArrowUp,
   PanelLeft,
-  MessageSquare,
-  Settings2,
   Folder,
   FolderPlus,
   Search,
@@ -38,7 +36,6 @@ import {
   ChevronDown,
   Archive,
   AtSign,
-  TextSearch,
   UsersRound,
   Brain,
   Plug,
@@ -49,7 +46,6 @@ import {
   Ellipsis,
   Download,
   Lock,
-  Layers3,
   BookOpen,
   Unplug,
   SquarePen,
@@ -72,6 +68,7 @@ import { ProfilePicker } from './Profiles';
 import { modelTask } from '../model-policy.mjs';
 import { composerMode, workspaceMode, needsInterpretation } from '../intent.mjs';
 import './style.css';
+import './shell.css';
 
 const permissions: Record<string, string> = {
   read: 'Read only',
@@ -580,6 +577,10 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
   const book = (m: Obj) =>
     open('Remember', { memory: (settings.memory ? settings.memory + '\n\n' : '') + m.text });
   const list = rooms.filter((x) => !!x.archived === archive);
+  const recent = list.filter(r => archive || !expanded.includes(r.project));
+  const projectAccess = project?.root ? permissions[project.permission] || 'Ask each turn' : '';
+  const dialogTitle = modal === 'Chat backups' && profileId === 'default' ? 'Import & backups'
+    : modal === 'Conversation' ? 'History & context' : modal;
   function chatRow(r: Room) {
     return (
       <button
@@ -587,8 +588,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
         className={'row ' + (active === r.id ? 'selected' : '')}
         onClick={() => select(r.id)}
       >
-        <MessageSquare />
-        <span>{r.title}</span>
+        <span title={r.title}>{r.title}</span>
         {r.busy && <i className="dot" />}
       </button>
     );
@@ -638,6 +638,29 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
   }
   const feedbackBlocked = !!(draft || files.length || edit || quote || independent || review);
   const visible = cur.messages;
+  function retryMessage(m: Obj) {
+    const original = visible.find(x => x.id === m.parent);
+    if (!original) return;
+    close();
+    reset();
+    setAccess(original.automatic ? 'auto' : original.access || 'auto');
+    D('@' + m.by + ' ' + original.text.replace(/@(chatgpt|codex|gemini|claude|all)\b/gi, '').trim());
+    F((original.files || []).filter((file: Obj) => !file.ref));
+    H(!!original.blind);
+    input.current?.focus();
+  }
+  function editLastMessage(m: Obj) {
+    close();
+    reset();
+    setAccess(m.automatic ? 'auto' : m.access || 'auto');
+    N(!!m.note);
+    D(m.text);
+    B(m.id);
+    F((m.files || []).filter((f: Obj) => !f.ref));
+    O(m.mode || 'auto');
+    H(!!m.blind);
+    input.current?.focus();
+  }
   const shared = patches.find((m) => m.id === cur.draftId);
   const pending = patches.filter((m) => m.patch.state === 'pending');
   const installed = profileId === 'default' && state.installRoot &&
@@ -748,186 +771,197 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
   return (
     <div className={'app ' + (collapsed ? 'collapsed' : '')}>
       {!collapsed && <div className="veil" onClick={() => C(true)} />}
-      <aside>
-        <div className="brand">
-          <img src="/icon.svg" />
-          Meetup
-          <IconButton title="Hide sidebar" click={() => C(true)}>
-            <PanelLeft />
-          </IconButton>
-        </div>
-        <button className="primary new" onClick={() => create()}>
-          <SquarePen />
-          New chat
-        </button>
-        <div className="search">
-          <Search />
-          <input id="search" value={query} onChange={(e) => Q(e.target.value)} maxLength={200} placeholder="Search chats and messages" />
-          {query ? (
-            <IconButton title="Clear" click={() => Q('')}>
-              <X />
-            </IconButton>
-          ) : (
-            <kbd>Cmd K</kbd>
-          )}
-        </div>
-        <div className="nav">
-          {!query.trim() && !archive && (
-            <>
-              <div className="cap">
-                Projects
-                <IconButton title="New project" click={() => projectForm()}>
-                  <Plus />
-                </IconButton>
-              </div>
-              {!projects.length && (
-                <button className="row muted" onClick={() => projectForm()}>
-                  <FolderPlus />
-                  Create project
-                </button>
-              )}
-              {projects.map((p) => (
-                <div key={p.id}>
-                  <div className="proj">
-                    <button
-                      className="row"
-                      onClick={() =>
-                        E(expanded.includes(p.id) ? expanded.filter((x) => x !== p.id) : [...expanded, p.id])
-                      }
-                    >
-                      <Folder />
-                      <span>{p.title}</span>
-                      {expanded.includes(p.id) ? <ChevronDown /> : <ChevronRight />}
-                    </button>
-                    <IconButton title="Edit project" click={() => projectForm(p)}>
-                      <Ellipsis />
-                    </IconButton>
-                    <IconButton title="New project chat" click={() => create(p.id)}>
-                      <Plus />
-                    </IconButton>
-                  </div>
-                  {expanded.includes(p.id) && (
-                    <div className="nested">{list.filter((r) => r.project === p.id).map(chatRow)}</div>
-                  )}
-                </div>
-              ))}
-            </>
-          )}
-          {query.trim() ? <SearchResults api={api} query={query} projects={projects} author={author}
-            version={rooms.map(r => [r.id,r.count,r.title,r.archived,r.project,r.busy,r.preview].join('/')).join('|')}
-            jump={hit => {
-              if (sending) return;
-              select(hit.room);
-              if (hit.message) setJump({ ...hit });
-            }} /> : <>
-          <div className="cap">
-            {archive ? 'Archived' : 'Recent chats'}
-            <IconButton title={archive ? 'Show recent' : 'Archived chats'} click={() => AR(!archive)}>
-              <Archive />
-            </IconButton>
-          </div>
-          {list.map(chatRow)}
-          {!list.length && <p className="empty">No chats here yet.</p>}
-          </>}
-        </div>
-        <div className="foot">
-          <button
-            className="row"
-            disabled={sending || working}
-            onClick={() => {
-              if (
-                unsent &&
-                !window.confirm('Switching profiles discards unsent drafts in this tab. Continue?')
-              )
-                return;
-              if (lan) void signOut(profileId);
-              else switchProfile();
-            }}
-          >
-            <UsersRound />
-            Switch profile
-          </button>
-          <button className="row" onClick={() => settingsForm('Profile & memory')}>
-            <Brain />
-            Profile & memory
-          </button>
-          <button className="row" onClick={() => settingsForm('Instructions')}>
-            <BookOpen />
-            Instructions
-          </button>
-          <button className="row" onClick={() => open('Connections')}>
-            <Plug />
-            Connections
-          </button>
-          {project&&<button className="row" onClick={()=>open('Project brief')}><BookOpen/>Project brief</button>}
-          <button className="row" onClick={()=>open('Work inbox')}><ListChecks/>Work inbox <small>{rooms.filter((r:any)=>!r.archived&&(r.busy||r.work?.needs)).length||''}</small></button>
-          <button className="row" onClick={() => open('Chat backups')}><Archive />Chat backups</button>
-          <button className="userBar" onClick={() => settingsForm('Profile & memory')}>
-            <Avatar id="user" name={settings.name} />
-            <span>
-              {settings.name || 'You'}
-              <small>{connected ? (location.protocol === 'https:' ? 'Server workspace' : 'Local workspace') : 'Reconnecting...'}</small>
-            </span>
-            <Settings2 />
-          </button>
-        </div>
-      </aside>
-      <main>
-        <Alerts profile={profileId} rooms={rooms}/>
-        <header>
-          {collapsed && (
-            <IconButton title="Show sidebar" click={() => C(false)}>
+        <aside>
+          <div className="brand">
+            <img src="/icon.svg" alt="" />
+            Meetup
+            <IconButton title="Hide sidebar" click={() => C(true)}>
               <PanelLeft />
             </IconButton>
-          )}
-          <div className="crumb">
-            {project && (
-              <button onClick={() => projectForm(project)}>
-                <Folder />
-                {project.title}
-                <ChevronRight />
+          </div>
+          <div className="search">
+            <Search />
+            <input
+              id="search"
+              value={query}
+              onChange={(e) => Q(e.target.value)}
+              maxLength={200}
+              aria-label="Search chats and messages"
+              placeholder="Search"
+            />
+            {query ? (
+              <IconButton title="Clear" click={() => Q('')}>
+                <X />
+              </IconButton>
+            ) : (
+              <kbd>Cmd K</kbd>
+            )}
+          </div>
+          <button className="row new" onClick={() => create()}>
+            <SquarePen />
+            New chat
+          </button>
+          <button className="row inboxLink" onClick={() => open('Work inbox')}>
+            <ListChecks />
+            Work inbox{' '}
+            <small>{rooms.filter((r: any) => !r.archived && (r.busy || r.work?.needs)).length || ''}</small>
+          </button>
+          <div className="nav">
+            {!query.trim() && !archive && (
+              <>
+                <div className="cap">
+                  Projects
+                  <IconButton title="New project" click={() => projectForm()}>
+                    <Plus />
+                  </IconButton>
+                </div>
+                {!projects.length && (
+                  <button className="row muted" onClick={() => projectForm()}>
+                    <FolderPlus />
+                    Create project
+                  </button>
+                )}
+                {projects.map((p) => (
+                  <div key={p.id}>
+                    <div className={'proj' + (p.id === project?.id ? ' current' : '')}>
+                      <button
+                        aria-expanded={expanded.includes(p.id)}
+                        title={p.title}
+                        className="row"
+                        onClick={() =>
+                          E(
+                            expanded.includes(p.id)
+                              ? expanded.filter((x) => x !== p.id)
+                              : [...expanded, p.id],
+                          )
+                        }
+                      >
+                        <Folder />
+                        <span>{p.title}</span>
+                        {expanded.includes(p.id) ? <ChevronDown /> : <ChevronRight />}
+                      </button>
+                      <IconButton title="Edit project" click={() => projectForm(p)}>
+                        <Ellipsis />
+                      </IconButton>
+                      <IconButton title="New project chat" click={() => create(p.id)}>
+                        <Plus />
+                      </IconButton>
+                    </div>
+                    {expanded.includes(p.id) && (
+                      <div className="nested">{list.filter((r) => r.project === p.id).map(chatRow)}</div>
+                    )}
+                  </div>
+                ))}
+              </>
+            )}
+            {query.trim() ? (
+              <SearchResults
+                api={api}
+                query={query}
+                projects={projects}
+                author={author}
+                version={rooms
+                  .map((r) => [r.id, r.count, r.title, r.archived, r.project, r.busy, r.preview].join('/'))
+                  .join('|')}
+                jump={(hit) => {
+                  if (sending) return;
+                  select(hit.room);
+                  if (hit.message) setJump({ ...hit });
+                }}
+              />
+            ) : (
+              <>
+                <div className="cap">
+                  {archive ? 'Archived' : recent.length || !list.length ? 'Recent chats' : 'Archive'}
+                  <IconButton title={archive ? 'Show recent' : 'Archived chats'} click={() => AR(!archive)}>
+                    <Archive />
+                  </IconButton>
+                </div>
+                {recent.map(chatRow)}
+                {!list.length && <p className="empty">No chats here yet.</p>}
+              </>
+            )}
+          </div>
+          <div className="foot">
+            <AccountMenu
+              owner={profileId === 'default'}
+              name={settings.name || 'You'}
+              open={open}
+              settings={settingsForm}
+              busy={working || sending}
+              connected={connected}
+              switchUser={() => {
+                if (
+                  unsent &&
+                  !window.confirm('Switching profiles discards unsent drafts in this tab. Continue?')
+                )
+                  return;
+                if (lan) void signOut(profileId);
+                else switchProfile();
+              }}
+            />
+          </div>
+        </aside>
+
+      <main className={visible.length?'':'emptyChat'}>
+        <Alerts profile={profileId} rooms={rooms}/>
+          <header>
+            {collapsed && (
+              <IconButton title="Show sidebar" click={() => C(false)}>
+                <PanelLeft />
+              </IconButton>
+            )}
+            <div className="crumb">
+              {project && (
+                <button title="Project brief" onClick={() => open('Project brief')}>
+                  <span>{project.title}</span>
+                  <ChevronRight />
+                </button>
+              )}
+              <button className="title" title={cur.title} onClick={() => open('Chat settings', cur)}>
+                {cur.title}
+              </button>
+            </div>
+            <div className="grow" />
+            {project?.root && (
+              <button
+                className="access"
+                title={'Project permissions / ' + projectAccess}
+                onClick={() => projectForm(project)}
+              >
+                {project.write ? <ShieldCheck /> : <Lock />}
+                <span>{project.permission === 'trusted' ? 'Trusted' : projectAccess}</span>
               </button>
             )}
-            <button className="title" onClick={() => open('Chat settings', cur)}>
-              {cur.title}
-            </button>
-          </div>
-          <div className="grow" />
-          {project?.root && project.workspaceKey&&<button title="Workspace" className="secondary taskButton" onClick={()=>open('Workspace')}><FolderOpen/><span>Workspace</span></button>}
-          {project?.root && (
-            <button className="secondary taskButton" title="Project changes" onClick={openChanges}>
-              <FileText />
-              <span>Changes</span>
-              {pending.length > 0 && <small>{pending.length}</small>}
-            </button>
-          )}
-          {project && (
-            <button className="secondary taskButton" title="Project tasks" onClick={() => open('Tasks')}>
-              <ListChecks />
-              <span>Tasks</span>
-              {tasks.length > 0 && (
-                <small>{tasks.filter((t) => t.status !== 'Done' && t.status !== 'Deferred').length}</small>
-              )}
-            </button>
-          )}
-          <button
-            className={'secondary modelsButton ' + (once ? 'violet' : '')}
-            onClick={() => settingsForm('Models')}
-          >
-            <Settings2 />
-            {once ? 'Models (once)' : 'Models'}
-          </button>
-          <button
-            className="secondary access"
-            onClick={() => (project ? projectForm(project) : open('Chat settings', cur))}
-          >
-            {project?.write ? <ShieldCheck /> : <Lock />}
-            {permissions[project?.permission] || (project?.write ? 'Review changes' : 'Read only')}
-          </button>
-          <IconButton title="Chat settings" click={() => open('Chat settings', cur)}>
-            <MoreHorizontal />
-          </IconButton>
-        </header>
+            {pending.length > 0 && project?.root && (
+              <button title="Pending changes" className="pendingLink" onClick={openChanges}>
+                <FileText />
+                <span>Changes</span> <b>{pending.length}</b>
+              </button>
+            )}
+            {project?.root && project.workspaceKey && (
+              <button
+                aria-label="Workspace"
+                title="Workspace"
+                className="taskButton"
+                onClick={() => open('Workspace')}
+              >
+                <FolderOpen />
+                <span>Workspace</span>
+              </button>
+            )}
+            <ChatMenu
+              project={!!project}
+              edit={() => projectForm(project)}
+              tasks={tasks.filter((t) => !['Done', 'Deferred'].includes(t.status)).length}
+              changes={openChanges}
+              chat={() => open('Chat settings', cur)}
+              open={open}
+              workspace={!!project?.root}
+              access={projectAccess}
+            />
+          </header>
+
         <Development user={lastUser} messages={cur.messages} busy={cur.busy} inspect={inspectChanges}
           continueRun={text=>{if(!draft.trim()&&!files.length){D(text);setAccess('plan');input.current?.focus()}else toast('Save the current draft first.')}} />
         {state.rehearsal && <div className="updateNotice" role="status">Read-only migration preview. Continue chatting on the workstation.</div>}
@@ -957,30 +991,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
             follow.current = el.scrollHeight - el.clientHeight - el.scrollTop < 95;
           }}
         >
-          {!visible.length ? (
-            <div className="welcome">
-              <h1>Start a conversation</h1>
-              <p>Choose who to bring in. You can add others at any time.</p>
-              <div className="members">
-                {providers.map((id) => (
-                  <button
-                    className={'member ' + (targets.includes(id) ? 'on' : '')}
-                    key={id}
-                    onClick={() => tag(id)}
-                  >
-                    <Avatar id={id} />
-                    <strong>{labels[id]}</strong>
-                    <small>@{id}</small>
-                    {targets.includes(id) ? <Check /> : <Plus />}
-                  </button>
-                ))}
-              </div>
-              <button className="all" onClick={() => tag('all')}>
-                <UsersRound />
-                {targets.length === 3 ? 'Clear selection' : 'Ask all three'}
-              </button>
-            </div>
-          ) : (
+          {!!visible.length && (
             <Transcript room={cur} state={state} jump={jump} working={working} blocked={feedbackBlocked}>
               {() => {
                 const renderMessage = (m: Obj, i: number) => (
@@ -1037,28 +1048,6 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                         <IconButton title="Remember this" click={() => book(m)}>
                           <Bookmark />
                         </IconButton>
-                        {m.by === 'user' &&
-                          !cur.busy &&
-                          m === lastUser &&
-                          !visible.slice(i).some((x) => x.by === 'tool' || x.patch) && (
-                            <IconButton
-                              title="Edit and replace last turn"
-                              click={() => {
-                                reset();
-                                setAccess(m.automatic ? 'auto' : m.access || 'auto');
-                                N(!!m.note);
-                                D(m.text);
-                                B(m.id);
-                                F((m.files || []).filter((f: Obj) => !f.ref));
-                                O(m.mode || 'auto');
-                                H(m.blind);
-                                U(undefined);
-                                input.current?.focus();
-                              }}
-                            >
-                              <Pencil />
-                            </IconButton>
-                          )}
                       </div>
                     </div>
                     {m.quote && (
@@ -1223,29 +1212,9 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                       </button>
                     )}
                     {m.error && <div className="warning">{m.error}</div>}
-                    {labels[m.by] && !cur.busy && (
-                      <button
-                        className="retry"
-                        onClick={() => {
-                          const original = visible.find((x) => x.id === m.parent);
-                          if (original) {
-                            reset();
-                            setAccess(original.automatic ? 'auto' : original.access || 'auto');
-                            N(false);
-                            D(
-                              '@' +
-                                m.by +
-                                ' ' +
-                                original.text.replace(/@(chatgpt|codex|gemini|claude|all)\b/gi, '').trim(),
-                            );
-                            F((original.files || []).filter((file: Obj) => !file.ref));
-                            H(!!original.blind);
-                            input.current?.focus();
-                          }
-                        }}
-                      >
-                        <RefreshCw />
-                        Retry in composer
+                    {m.error && labels[m.by] && m.parent && !cur.busy && (
+                      <button className="retry failedReply" onClick={() => retryMessage(m)}>
+                        <RefreshCw /> Retry in composer
                       </button>
                     )}
                   </div>
@@ -1265,6 +1234,25 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
           )}
         </section>
         <div className="bottom">
+            {!visible.length && (
+              <div className="welcome">
+                <h1>{cur.title === 'New chat' ? 'New chat' : cur.title}</h1>
+                <div className="members" aria-label="Choose recipients">
+                  <span>To</span>
+                  {providers.map((id) => (
+                    <button key={id} aria-pressed={targets.includes(id)} onClick={() => tag(id)}>
+                      <Avatar id={id} />
+                      {labels[id]}
+                      {targets.includes(id) && <Check />}
+                    </button>
+                  ))}
+                  <button className="everyone" onClick={() => tag('all')}>
+                    {targets.length === 3 ? 'Clear' : 'All three'}
+                  </button>
+                </div>
+              </div>
+            )}
+
           <RunControls key={lastUser?.id} user={lastUser} busy={!!cur.busy} draft={draft} clear={()=>D(v=>v===draft?'':v)} hasFiles={!!files.length}
             prepare={text=>{if(draft||files.length)return toast('Save your draft first.');D(text);setAccess('plan');input.current?.focus()}}
             request={action} fail={fail} />
@@ -1345,7 +1333,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
               rows={1}
               aria-label="Message"
               placeholder={
-                cur.busy ? 'Ask a question or change the active task above...' : note ? 'Write a note without notifying anyone...' : 'Write a message or type @ to mention...'
+                cur.busy ? 'Ask a question or revise the task' : note ? 'Write a note' : activeTarget ? 'Message '+author(targets[0]) : 'Write a message'
               }
               readOnly={sending}
               value={draft}
@@ -1397,106 +1385,131 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                   e.target.value = '';
                 }}
               />
-              <IconButton title="Attach files" click={() => upload.current?.click()}>
-                <Paperclip />
-              </IconButton>
-              <IconButton
-                title="Mention a teammate"
-                click={() => {
-                  N(false);
-                  D(draft + (draft.endsWith('@') ? '' : ' @'));
-                  setCursor(draft.length + (draft.endsWith('@') ? 0 : 2));
-                  setChoice(0);
-                  T(true);
-                  input.current?.focus();
-                }}
-              >
-                <AtSign />
-              </IconButton>
-              <IconButton
-                title={note ? 'Switch to chat' : 'Save as silent note even if tagged'}
-                click={() => {
-                  N(!note);
-                  T(false);
-                }}
-              >
-                {note ? <Check className="violet" /> : <FileText />}
-              </IconButton>
-              <span className="divider" />
-              <button className={'quiet ' + (blind ? 'violet' : '')} onClick={() => H(!blind)}>
-                <Layers3 />
-                {blind ? 'No history' : cur.compact ? 'Compacted' : 'Full history'}
-              </button>
-              {project?.root && (
-                <select
-                  aria-label="Workspace mode"
-                  title="Keep this choice for this chat. Auto chooses a mode per message."
-                  value={chosen}
-                  onChange={(e) => {
-                    void api('mode', {room: active, mode: e.target.value, workspaceKey: project.workspaceKey}).then(refresh).catch(fail);
-                    localStorage.setItem(modeKey, e.target.value);
-                    setSelectedMode({ key: modeKey, value: e.target.value });
-                    setAccess('');
-                    setDelegation(false);
+                <ComposeMenu
+                  attach={() => upload.current?.click()}
+                  files={
+                    project?.root
+                      ? () =>
+                          act(async () =>
+                            open('Workspace files', await action('inventory', { blind, independent })),
+                          )
+                      : undefined
+                  }
+                  blind={blind}
+                  history={() => H(!blind)}
+                  note={note}
+                  notes={() => {
+                    N(!note);
+                    T(false);
+                  }}
+                  models={() => settingsForm('Models')}
+                  context={contextOptions}
+                  inspect={() => act(async () => open('Context', await api('context', payload)))}
+                  access={native && project?.workspaceKey ? () => open('Native workspace') : undefined}
+                  once={!!once}
+                />
+                <IconButton
+                  title="Mention someone"
+                  click={() => {
+                    N(false);
+                    const text =
+                      draft + (draft.endsWith('@') ? '' : draft && !draft.endsWith(' ') ? ' @' : '@');
+                    D(text);
+                    setCursor(text.length);
+                    setChoice(0);
+                    T(true);
+                    input.current?.focus();
                   }}
                 >
-                  <option value="auto">
-                    Auto
-                    {targets.length && draft.trim()
-                      ? routing
-                        ? ' / Decide'
-                        : ' / ' + modeNames[preview.access]
-                      : ''}
-                  </option>
-                  <option value="discuss">Discuss</option>
-                  <option value="plan">Plan</option>
-                  {project.write && <option value="build">Build</option>}
-                </select>
-              )}
-               {workflow==='worktrees'&&<small>Assign separate files to each writer. Compatible edits become one draft for review.</small>}
-                {native && project?.workspaceKey && (
-                <IconButton title="Workspace access and subagents" click={() => open('Native workspace')}>
-                  <ShieldCheck />
+                  <AtSign />
                 </IconButton>
-              )}
-              {(targets.length > 1||canLead) && (
-                <select aria-label="Reply mode" value={flow||workflow} onChange={(e) => O(e.target.value)}>
-                   {team && <option value="team">Build + review</option>}
-                  {split&&<option value="worktrees">Parallel worktrees</option>}
-                  <option value="parallel">{targets.length===1?'Direct':'Independent'}</option>
-                  {canLead&&<option value="lead">Lead task</option>}
-                  {canLead&&targets.length>1&&!routing&&preview.access!=='build'&&<>
-                    <option value="synthesis">Opinions + synthesis</option>
-                    <option value="debate">Debate + synthesis</option>
-                  </>}
-                  {targets.length>1&&<option value="sequential">Sequential</option>}
-                </select>
-              )}
-              <div className="grow" />
-              <IconButton
-                title="Inspect context"
-                click={() => act(async () => open('Context', await api('context', payload)))}
-              >
-                <TextSearch />
-              </IconButton>
-              {cur.busy ? (
-                <button
-                  className="send"
-                  title="Stop all"
-                  onClick={() => api('stop', { room: active }).catch(fail)}
-                >
-                  <Square />
-                </button>
-              ) : (
-                <button
-                  title="Send"
-                  className="send"
-                  disabled={state.rehearsal || sending || (!draft.trim() && !files.length)}
-                  onClick={() => send()}
-                >
-                  <ArrowUp />
-                </button>
-              )}
+                {note && (
+                  <button className="quiet active" onClick={() => N(false)}>
+                    Note <X />
+                  </button>
+                )}
+                {blind && (
+                  <button className="quiet active" onClick={() => H(false)}>
+                    No history <X />
+                  </button>
+                )}
+                {once && (
+                  <button className="quiet active" onClick={() => settingsForm('Models')}>
+                    Models
+                  </button>
+                )}
+                <div className="sendOptions">
+                  {project?.root && (
+                    <select
+                      aria-label="Workspace mode"
+                      title="Keep this choice for this chat. Auto chooses a mode per message."
+                      value={chosen}
+                      onChange={(e) => {
+                        void api('mode', {
+                          room: active,
+                          mode: e.target.value,
+                          workspaceKey: project.workspaceKey,
+                        })
+                          .then(refresh)
+                          .catch(fail);
+                        localStorage.setItem(modeKey, e.target.value);
+                        setSelectedMode({ key: modeKey, value: e.target.value });
+                        setAccess('');
+                        setDelegation(false);
+                      }}
+                    >
+                      <option value="auto">
+                        Auto
+                        {targets.length && draft.trim()
+                          ? routing
+                            ? ' / Decide'
+                            : ' / ' + modeNames[preview.access]
+                          : ''}
+                      </option>
+                      <option value="discuss">Discuss</option>
+                      <option value="plan">Plan</option>
+                      {project.write && <option value="build">Build</option>}
+                    </select>
+                  )}
+                  {(targets.length > 1 || canLead) && (
+                    <select
+                      aria-label="Reply mode"
+                      value={flow || workflow}
+                      onChange={(e) => O(e.target.value)}
+                    >
+                      {team && <option value="team">Build + review</option>}
+                      {split && <option value="worktrees">Parallel worktrees</option>}
+                      <option value="parallel">{targets.length === 1 ? 'Direct' : 'Independent'}</option>
+                      {canLead && <option value="lead">Lead task</option>}
+                      {canLead && targets.length > 1 && !routing && preview.access !== 'build' && (
+                        <>
+                          <option value="synthesis">Opinions + synthesis</option>
+                          <option value="debate">Debate + synthesis</option>
+                        </>
+                      )}
+                      {targets.length > 1 && <option value="sequential">Sequential</option>}
+                    </select>
+                  )}
+                  {cur.busy ? (
+                    <button
+                      className="send"
+                      title="Stop all"
+                      onClick={() => api('stop', { room: active }).catch(fail)}
+                    >
+                      <Square />
+                    </button>
+                  ) : (
+                    <button
+                      title="Send"
+                      className="send"
+                      disabled={state.rehearsal || sending || (!draft.trim() && !files.length)}
+                      onClick={() => send()}
+                    >
+                      <ArrowUp />
+                    </button>
+                  )}
+                </div>
+
             </div>
           </div>
           {checking === active && (
@@ -1506,16 +1519,12 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
             </div>
           )}
           <div className="hint">
-            <button className="quiet" onClick={contextOptions} title="Conversation settings">
-              {developer ? '~' + estimate.toLocaleString() + ' tokens' : 'Context'}{cur.compact ? ' / compacted' : ''} <ChevronDown />
-            </button>
-            <span>
-              {project?.root?.startsWith('mac:') && <b className={mac?.online ? 'macHere' : 'macAway'}>
-                {mac?.online ? 'Mac' : 'Mac offline'} / </b>}
+            <span role="status">
+              {project?.root?.startsWith('mac:')&&!mac?.online&&<b className="macAway">Mac offline. </b>}
               {note
-                ? 'Silent note. Mentions will be ignored.'
+                ? 'Saved as a note. No one will reply.'
                 : targets.length
-                  ? flow ? author(targets[0])+' leads / '+(flow==='lead'?'Plan, execute, summarize':'Independent first round')+' / extra calls' : (team && workflow === 'team' ? '' : activeTarget ? 'Continuing with ' : 'Reply from ') +
+                  ? workflow==='worktrees'?'Assign separate files to each writer. Review the combined draft before applying.': flow ? author(targets[0])+' leads / '+(flow==='lead'?'Plan, execute, summarize':'Independent first round')+' / extra calls' : (team && workflow === 'team' ? '' : activeTarget ? 'Continuing with ' : 'Reply from ') +
                     (workflow === 'team' && team
                       ? author(targets[0]) + ' leads, ' + targets.slice(1).map(author).join(' & ') + ' review'
                       : targets.map(author).join(', ')) +
@@ -1530,24 +1539,10 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                         : '') +
                     (developer && targets.length === 1 ? ' / ' + modelLabel : '')
                   : draft || files.length
-                    ? 'Note only. Nobody will reply.'
-                    : 'Tag a teammate to start.'}
+                    ? 'No recipient. This will be saved as a note.'
+                    : visible.length?'Type @ to choose who replies.':'Choose a recipient above or type @.'}
             </span>
-            {project?.root && (
-              <button
-                className="quiet"
-                onClick={() =>
-                  act(async () => open('Workspace files', await action('inventory', { blind, independent })))
-                }
-              >
-                <FolderOpen />
-                Files
-              </button>
-            )}
-            <button className="quiet" onClick={() => open('Decisions')}>
-              <BookOpen />
-              Decisions
-            </button>
+            {(cur.compact||developer)&&<button className="quiet" onClick={contextOptions}>{cur.compact?'Compacted':estimate.toLocaleString()+' tokens'}<ChevronDown/></button>}
           </div>
         </div>
       </main>
@@ -1559,9 +1554,9 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
             if (e.target === e.currentTarget) close();
           }}
         >
-          <div className="dialog" role="dialog" aria-label={modal}>
+          <div className="dialog" role="dialog" aria-label={dialogTitle}>
             <div className="dialoghead">
-              <h2>{modal}</h2>
+              <h2>{dialogTitle}</h2>
               <IconButton title="Close" click={close}>
                 <X />
               </IconButton>
@@ -1759,6 +1754,17 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
               )}
               {modal === 'Message options' && (
                 <>
+                  {!cur.busy && lastUser && !lastUser.historical && lastUser.id === form.id &&
+                    !visible.slice(visible.indexOf(lastUser)).some(x => x.by === 'tool' || x.patch) && (
+                    <button className="row" onClick={() => editLastMessage(lastUser)}>
+                      <Pencil /> Edit and replace last turn
+                    </button>
+                  )}
+                  {!cur.busy && labels[form.by] && form.parent && visible.some(m => m.id === form.parent) && (
+                    <button className="row" onClick={() => retryMessage(form)}>
+                      <RefreshCw /> Retry in composer
+                    </button>
+                  )}
                   <button className="row" disabled={cur.busy} onClick={() => quick('pin', { id: form.id })}>
                     <Bookmark />
                     {form.pinned ? 'Unpin' : 'Pin verbatim'}

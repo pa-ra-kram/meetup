@@ -3,27 +3,10 @@ import { account, lan, Pin } from './LanAccount';
 import { Plus, ChevronLeft } from 'lucide-react';
 
 type Profile = { id: string; name: string };
-const palettes = [
-  ['#18473e', '#53aa86', '#e6c76e'],
-  ['#332b56', '#9078b7', '#f5a687'],
-  ['#8c3528', '#dd674a', '#f9cf79'],
-  ['#193b5d', '#4581a2', '#a5dace'],
-  ['#594423', '#af823b', '#f2be87'],
-];
-
+const palettes = ['#343942', '#a74431', '#54506b', '#405c7a', '#79624b'];
 function Portrait({ index, name }: { index: number; name: string }) {
-  const [ink, mid, light] = palettes[index % palettes.length];
   return (
-    <span className="portrait">
-      <svg viewBox="0 0 112 112" aria-hidden="true">
-        <path fill={ink} d="M0 0h112v112H0z" />
-        <g transform={`rotate(${90 * (index % 4)} 56 56)`}>
-          <circle fill={mid} cx="14" cy="116" r="62" />
-          <circle fill={light} cx="0" cy="112" r="37" />
-          <path fill={mid} d="M62 0h50v50A50 50 0 0 1 62 0" />
-          <path fill={light} d="M84 0h28v28A28 28 0 0 1 84 0" />
-        </g>
-      </svg>
+    <span className="portrait" style={{ background: palettes[index % palettes.length] }}>
       <b>
         {name
           .trim()
@@ -36,7 +19,6 @@ function Portrait({ index, name }: { index: number; name: string }) {
     </span>
   );
 }
-
 export function ProfilePicker({
   choose,
   post,
@@ -60,7 +42,7 @@ export function ProfilePicker({
         Meetup
       </div>
       <div className="chooser">
-        <h1>{selected ? selected.name : adding ? 'New profile' : 'Who is here?'}</h1>
+        <h1>{selected ? selected.name : adding ? 'New profile' : 'Choose a profile'}</h1>
         {selected ? (
           <form
             className="unlock"
@@ -166,10 +148,9 @@ export function ProfilePicker({
         {error && <p role="alert">{error}</p>}
       </div>
       <p>
-        Each profile has its own chats, projects, settings and memory.
+        Each profile has its own chats, settings and memory.
         <br />
-        {lan ? 'Use your PIN to open your profile.' : 'Anyone on this Mac can switch profiles.'} Files and
-        provider accounts are shared.
+        {!lan && 'Anyone on this Mac can switch profiles. '}Files and provider accounts are shared.
       </p>
     </section>
   );

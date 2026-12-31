@@ -182,10 +182,14 @@ export function ModelSettings({
         {form.temporary
           ? 'Applies to the next tagged message in this chat. A note will not use it.'
           : 'These choices apply to future messages in all chats.'}{' '}
-        Auto by task prefers economical models for coding and routine replies, and stronger models for plans,
-        reviews, research and decisions. It skips models marked as requiring usage credits and falls back to
-        the provider default. Selecting a model or effort overrides Auto for that participant.
+        Selecting a model or effort turns off Auto for that participant.
       </p>
+      <details>
+        <summary>How Auto chooses a model</summary>
+        <p>Auto favors lower cost for coding and routine replies, and stronger models for planning, review
+          and research. It skips models marked as requiring usage credits. If no match is available,
+          the provider chooses the model.</p>
+      </details>
       {providers.map((id) => (
         <div className="model" key={id}>
           <div className="row">

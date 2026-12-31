@@ -25,22 +25,14 @@ export function Avatar({ id, name }: { id: string; name?: string }) {
     <span className={'avatar ' + id} aria-hidden="true">
       {id === 'gemini' ? (
         <svg viewBox="0 0 32 32">
-          <defs>
-            <linearGradient id="g" x2=".75" y2="1">
-              <stop stopColor="#e34057" />
-              <stop offset=".34" stopColor="#5579f3" />
-              <stop offset=".75" stopColor="#3972f7" />
-              <stop offset="1" stopColor="#68cee3" />
-            </linearGradient>
-          </defs>
-          <path fill="url(#g)" d="M16 0Q18 14 32 16Q18 18 16 32Q14 18 0 16Q14 14 16 0Z" />
+          <path fill="currentColor" d="M16 0Q18 14 32 16Q18 18 16 32Q14 18 0 16Q14 14 16 0Z" />
         </svg>
       ) : id === 'claude' ? (
         <svg viewBox="0 0 32 32">
           {Array.from({ length: 13 }, (_, i) => (
             <path
               key={i}
-              fill="#d6683c"
+              fill="currentColor"
               transform={'rotate(' + (i * 360) / 13 + ' 16 16)'}
               d={'M14 17 L15 ' + (i % 3 === 0 ? 3 : 1) + ' L17 1 L18 17Z'}
             />
