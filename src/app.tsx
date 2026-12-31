@@ -473,7 +473,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     ? pref.mode : selectedMode?.key === modeKey ? selectedMode.value : localStorage.getItem(modeKey);
   const chosen = composerMode(access, savedMode, project);
   const preview = workspaceMode(
-    { text: draft, access: chosen, independent, review, blind, quote, mode: mode === 'auto' ? 'team' : mode },
+    { text: draft, access: chosen, independent, review, blind, quote, mode: ['auto','lead','debate','synthesis'].includes(mode) ? 'team' : mode },
     before,
     project,
     targets,
@@ -492,8 +492,11 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
       : routing ? 'Auto by task' : 'Auto / ' + modelTask(preview.access, draft));
   const native = targets.length > 0 && (routing || preview.access !== 'discuss');
   const team = targets.length > 1 && project?.write && (routing || preview.access === 'build');
+  const cleanMode=['lead','synthesis','debate'].includes(mode)?'auto':mode;
   const workflow =
-    team && mode === 'auto' ? 'team' : mode === 'auto' || (mode === 'team' && !team) ? 'parallel' : mode;
+    team && cleanMode === 'auto' ? 'team' : cleanMode === 'auto' || (cleanMode === 'team' && !team) ? 'parallel' : cleanMode;
+  const canLead=!note&&!blind&&!independent&&!!targets.length;
+  const flow=canLead&&(mode==='lead'||(targets.length>1&&!routing&&preview.access!=='build'&&['debate','synthesis'].includes(mode)))?mode:undefined;
   const payload = {
     expected: targets,
     preview: { ...preview, draftId: cur.draftId, cursor: before.at(-1)?.id },
@@ -505,7 +508,8 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     room: active,
     text: draft,
     files,
-    mode: workflow,
+    mode: flow==='lead'?'team':flow?'parallel':workflow,
+    flow,
     note,
     blind,
     quote: quote?.id,
@@ -1095,6 +1099,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                         <pre>{m.activity.join('\n')}</pre>
                       </details>
                     )}
+                    {m.role&&<small className="runRole">{m.reviewFocus||m.role}</small>}
                     {m.contextSources?.length>0&&<small>Context / {m.contextSources.map((s:Obj)=>s.name).join(', ')}</small>}
                     {developer && m.snapshot && <small>Review source {m.snapshot.slice(0, 12)}</small>}
                     {m.quota && <div className="warning">{m.quota}</div>}
@@ -1445,11 +1450,16 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                   <ShieldCheck />
                 </IconButton>
               )}
-              {targets.length > 1 && (
-                <select aria-label="Reply mode" value={workflow} onChange={(e) => O(e.target.value)}>
+              {(targets.length > 1||canLead) && (
+                <select aria-label="Reply mode" value={flow||workflow} onChange={(e) => O(e.target.value)}>
                   {team && <option value="team">Build + review</option>}
-                  <option value="parallel">Independent</option>
-                  <option value="sequential">Sequential</option>
+                  <option value="parallel">{targets.length===1?'Direct':'Independent'}</option>
+                  {canLead&&<option value="lead">Lead task</option>}
+                  {canLead&&targets.length>1&&!routing&&preview.access!=='build'&&<>
+                    <option value="synthesis">Opinions + synthesis</option>
+                    <option value="debate">Debate + synthesis</option>
+                  </>}
+                  {targets.length>1&&<option value="sequential">Sequential</option>}
                 </select>
               )}
               <div className="grow" />
@@ -1495,7 +1505,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
               {note
                 ? 'Silent note. Mentions will be ignored.'
                 : targets.length
-                  ? (team && workflow === 'team' ? '' : activeTarget ? 'Continuing with ' : 'Reply from ') +
+                  ? flow ? author(targets[0])+' leads / '+(flow==='lead'?'Plan, execute, summarize':'Independent first round')+' / extra calls' : (team && workflow === 'team' ? '' : activeTarget ? 'Continuing with ' : 'Reply from ') +
                     (workflow === 'team' && team
                       ? author(targets[0]) + ' leads, ' + targets.slice(1).map(author).join(' & ') + ' review'
                       : targets.map(author).join(', ')) +

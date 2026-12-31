@@ -1,3 +1,4 @@
+import { assignments } from './coordination.mjs';
 import { projectLibrary, checkout } from './knowledge.mjs';
 import { startRun, workSummary, evidence, controlRun } from './run-log.mjs';
 import { googleClient, beginGoogle, finishGoogle, readGoogle } from './google-docs.mjs';
@@ -224,9 +225,9 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         ),
       };
     }
-    const tools = availableTools(project, mode, id, current);
+    const tools = ['planner','investigator','challenge','integration','opinion'].includes(current.role)?[]:availableTools(project, mode, id, current);
     const references=library.context(project,current);
-    const mayResume =
+    const mayResume = !current.flow &&
       (mode==='discuss' ? r.persistent : r.devSessions && !!current.sourceId && !current.role && !current.delegation && !current.quote && current.targets?.length===1) &&
       !current.blind &&
       !current.independent &&
@@ -396,11 +397,15 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         persist(r);
       }
     };
-    if(user.access==='build') phase('Building');
+    if(user.access==='build') phase(user.flow==='lead'?'Planning':'Building');
     else phase(user.access==='plan'?'Inspecting':'Discussing');
     const team = mode === 'team' && user.access === 'build' && replies.length > 1;
     async function speak(m, prior, role, revisionOf) {
       const current = { ...user, role };
+      if(['planner','investigator','challenge','opinion','integration'].includes(role)){
+        Object.assign(current,{access:role==='integration'||user.access==='discuss'?'discuss':'plan',
+          autoApply:false,delegation:false,assignment:m.assignment,outcome:m.outcome});
+      }
       if (revisionOf) Object.assign(current,{autoApply:false,delegation:false,reviewDraft:revisionOf.id,correctReview:true});
       if (role === 'reviewer')
         Object.assign(current, {
@@ -692,6 +697,10 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         m.taskSuggestion = taskSuggestion(m.text, projectOf(r));
         if (result.warning) m.warning = [m.warning, result.warning].filter(Boolean).join(' ');
         if (m.text.length < 200000) m.suggestion = m.text.match(/^Suggested memory:\s*(.+)$/im)?.[1];
+        if(['challenge','opinion','integration','planner','investigator'].includes(role)){
+          if(requestFrom(m.text))m.warning='Coordination rounds cannot request tools.';
+          return;
+        }
         const req = requestFrom(m.text);
         if (
           req &&
@@ -725,7 +734,44 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         persist(r);
       }
     }
-    if (team) {
+    function extra(by,attrs={},before){
+      const m={by,id:uid(),text:'',at:now(),parent:user.id,status:'pending',...attrs};
+      if(before)r.messages.splice(r.messages.indexOf(before),0,m);
+      else r.messages.push(m);
+      signalGroup.set(m.id,new AbortController());
+      return m;
+    }
+    const blocked=m=>m.status!=='done'||m.request||m.warning;
+    const rounds=()=>[...past,user,...r.messages.filter(m=>m.parent===user.id && m.status==='done')];
+    let held=false, priorWork=past;
+    if(user.flow==='lead'&&user.access==='build'){
+      const planner=extra(order[0],{},replies[0]);
+      await speak(planner,past,'planner');
+      held=blocked(planner)||planner.text.trim().split('\n').at(-1).trim()!=='READY';
+      if(!held&&!user.run.halt){
+        const tasks=assignments(planner.text,order);
+        if(tasks.size){
+          phase('Investigating');
+          const investigators=[...tasks].map(([by,assignment])=>extra(by,{assignment},replies[0]));
+          await Promise.all(investigators.map(m=>speak(m,[...past,user,planner],'investigator')));
+          held=investigators.some(blocked);
+        }
+      }
+      priorWork=rounds();
+      if(held||user.run.halt){
+        held=true;
+        for(const m of replies)Object.assign(m,{status:'stopped',error:'Planning stopped. Inspect the plan and open questions before continuing.'});
+      }else phase('Building');
+    }
+    if(!held && user.flow && user.access!=='build'){
+      phase('Independent opinions');
+      await Promise.all(replies.map(m=>speak(m,past,'opinion')));
+      if(user.flow==='debate'&&!user.run.halt&&replies.every(m=>!blocked(m))){
+        phase('Cross-review');
+        const views=rounds();
+        await Promise.all(order.map(by=>speak(extra(by),views,'challenge')));
+      }
+    }else if(!held && team) {
       let [builder, ...reviewers] = replies;
       const turn = async (author, prior, revisionOf) => {
         reviewFiles=undefined;
@@ -743,7 +789,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
           ? /^(APPROVE|CHANGES_REQUIRED)$/.exec(m.text.trim().split('\n').at(-1).trim())?.[1] : undefined;
         return !author.warning && (!project.autoCheck || report?.check.ok);
       };
-      let ready=await turn(builder,past);
+      let ready=await turn(builder,priorWork);
       if (ready && !user.run.halt && project.autoRepair && reviewers.every(m=>m.verdict) &&
           reviewers.some(m=>m.verdict==='CHANGES_REQUIRED') && !user.blind && !user.independent) {
         phase('Addressing review');
@@ -776,7 +822,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       } else if(!approved && builder.patch?.state==='pending'){
         builder.warning ||= 'Review incomplete or changes requested. Draft held for inspection.';
       }
-    } else if (mode === 'sequential') {
+    } else if (!held && mode === 'sequential') {
       const buffer = [...past];
       for (const m of replies) {
         await speak(m, buffer.length > past.length ? [...past, user, ...buffer.slice(past.length)] : past);
@@ -784,7 +830,16 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         const check = r.messages.find((x) => x.check?.proposal === m.id);
         if (check) buffer.push(check);
       }
-    } else await Promise.all(replies.map((m) => speak(m, past)));
+    } else if(!held) await Promise.all(replies.map((m) => speak(m, priorWork)));
+    if(user.flow && !held && !user.run.halt){
+      phase('Summarizing');
+      const record=rounds();
+      const outcome=r.messages.filter(m=>m.parent===user.id).map(m=>({
+        participant:m.by,role:m.role,status:m.status,warning:m.warning,verdict:m.verdict,
+        state:m.patch?.state,checks:m.patch?.check?.ok,commit:m.patch?.commit,push:m.patch?.pushed
+      }));
+      await speak(extra(order[0],{outcome}),record,'integration');
+    }
     if(user.run) {
       const result = r.messages.findLast(m=>m.parent===user.id && m.patch);
       const stopped = r.messages.some(m=>m.parent===user.id && ['failed','stopped'].includes(m.status));
@@ -872,6 +927,11 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       files,
       quote: quote ? { by: quote.by, text: quote.text.slice(0, 1600) } : undefined,
     };
+    if(b.flow){
+      must(['lead','debate','synthesis'].includes(b.flow)&&order.length>0&&!b.independent&&!b.blind&&
+        (b.flow==='lead'?b.mode==='team':(order.length>1&&!interpret&&access!=='build')),'Choose a compatible workflow and tag participants.');
+      user.flow=b.flow;
+    }
     if (b.edit) {
       must(
         last?.id === b.edit &&
@@ -918,7 +978,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
           try {
             const text=order.map(id=>'@'+id).join(' ')+' Revise the preceding task. This instruction overrides the prior objective: '+user.run.change;
             if(projectOf(r)!==project||project?.workspaceKey!==user.workspaceKey)throw Error('Workspace changed.');
-            send(r,{text,mode:user.mode,access:user.access,once:choices,workspaceKey:user.workspaceKey,expected:order,files:[]},[],user.id);
+            send(r,{text,mode:user.mode,flow:user.flow,access:user.access,once:choices,workspaceKey:user.workspaceKey,expected:order,files:[]},[],user.id);
           }catch(e){Object.assign(user.run,{stage:'Needs attention',error:e.message});}
         }
         persist(r);
@@ -1213,7 +1273,9 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
 
       const routing = needsInterpretation(b, current, projectOf(r), targets);
       if (r.draftId && !b.blind) current.autoApply = false;
-      if (current.mode === 'team' && current.access === 'build' && targets.length > 1)
+      if (b.flow==='lead'&&current.access==='build')current.role='planner';
+      else if(b.flow)current.role='opinion';
+      else if (current.mode === 'team' && current.access === 'build' && targets.length > 1)
         current.role = 'builder';
       const q = r.messages.find((x) => x.id === b.quote);
       if (q) current.quote = { by: q.by, text: q.text.slice(0, 1600) };

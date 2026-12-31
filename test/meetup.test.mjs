@@ -28,6 +28,7 @@ async function fake(id, prompt, settings, images, signal, update, runtime = {}) 
         ? fs.readFileSync(join(runtime.dir, 'note.txt'), 'utf8')
         : undefined,
   });
+  if(runtime.mode==='plan' && prompt.includes('Act as lead.'))return {text:prompt.includes('BLOCK_TEST')?'BLOCKED':'Investigate @gemini: verify scope\nInvestigate @claude: review requirements\nREADY'};
   if(runtime.mode==='build' && prompt.includes('Address only substantiated findings')){
     fs.writeFileSync(join(runtime.dir,'note.txt'),'Corrected');
     return {text:'Corrected'};
@@ -1772,4 +1773,40 @@ test('project knowledge pins approved sources and retires old instructions',asyn
  const other=await workspaceFixture('review');
  assert.equal((await api('brief')).entries.length,0);
  await assert.rejects(api('knowledge',{key:other.project.workspaceKey,version:0,kind:'source',source,message:msg.id,text:msg.text,name:'Test'}),/exact/);
+});
+
+test('lead plans, recruits only addressed investigators, checks one writer and reports back',async()=>{
+ const {send}=await workspaceFixture('review');
+ const base=calls.length;
+ await send('@chatgpt @gemini Implement this',{mode:'team',flow:'lead'});
+ const chat=await idle();
+ const turns=chat.messages.filter(m=>m.parent);
+ assert.deepEqual(turns.map(m=>m.role),['planner','investigator','builder','reviewer','integration']);
+ assert.equal(turns[1].assignment,'verify scope');
+ assert.equal(turns[2].patch.state,'pending');
+ assert.equal(turns[3].verdict,'APPROVE');
+ assert.equal(calls.slice(base).some(c=>c.id==='claude'),false);
+ assert.equal(calls.at(-1).runtime.mode,'discuss');
+ assert.match(calls.at(-1).prompt,/"state":"pending"/);
+ assert.match(calls[base+2].prompt,/From gemini/);
+});
+test('unresolved planning cannot start a trusted build',async()=>{
+ const {send,file}=await workspaceFixture('trusted');
+ await send('@claude Implement BLOCK_TEST',{mode:'team',flow:'lead'});
+ const chat=await idle();
+ assert.equal(chat.messages[0].run.stage,'Needs attention');
+ assert.equal(fs.readFileSync(file,'utf8'),'Original');
+});
+test('debate keeps first and second rounds independent before synthesis',async()=>{
+ const {send}=await workspaceFixture('review');
+ const pos=calls.length;
+ await send('@claude @gemini opinions',{mode:'parallel',flow:'debate',access:'discuss'});
+ const chat=await idle();
+ assert.deepEqual(chat.messages.slice(1).map(m=>m.role),['opinion','opinion','challenge','challenge','integration']);
+ for(const c of calls.slice(pos,pos+2))assert.doesNotMatch(c.prompt,/From claude|From gemini/);
+ for(const c of calls.slice(pos+2,pos+4)){
+   assert.match(c.prompt,/From claude/);assert.match(c.prompt,/From gemini/);
+   assert.doesNotMatch(c.prompt.split('Current message from')[0],/"role":"challenge"/);
+ }
+ await assert.rejects(send('@claude @gemini Implement',{mode:'parallel',flow:'debate',access:'build'}),/compatible/);
 });

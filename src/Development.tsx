@@ -17,7 +17,7 @@ export function Development({
   inspect: (id: string) => void;
   continueRun: (text: string) => void;
 }) {
-  if (!user?.run || (user.access!=='build' && !user.run.questions && !user.run.halt && user.run.stage!=='Interrupted')) return null;
+  if (!user?.run || (!user.flow && user.access!=='build' && !user.run.questions && !user.run.halt && user.run.stage!=='Interrupted')) return null;
   const run = user.run,
     turns = messages.filter((m) => m.parent === user.id);
   const latest = turns.findLast((m) => m.patch),

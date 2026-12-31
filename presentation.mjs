@@ -24,7 +24,7 @@ export function chatRows(messages, developer, target) {
 export function reviewProgress(user, turns) {
   if (user.mode !== 'team' || user.access !== 'build' || !user.targets?.length) return;
   const assigned = new Set(user.targets.slice(1));
-  const start = turns.findLastIndex(m => m.by === user.targets[0]);
+  const start = turns.findLastIndex(m => m.by === user.targets[0] && !['integration','planner'].includes(m.role));
   const snapshot = turns[start]?.patch?.sourceSnapshot;
   if (!assigned.size || !snapshot) return;
   const approvals = new Set();
