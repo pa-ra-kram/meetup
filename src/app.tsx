@@ -496,7 +496,8 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
       : routing ? 'Auto by task' : 'Auto / ' + modelTask(preview.access, draft));
   const native = targets.length > 0 && (routing || preview.access !== 'discuss');
   const team = targets.length > 1 && project?.write && (routing || preview.access === 'build');
-  const cleanMode=['lead','synthesis','debate'].includes(mode)?'auto':mode;
+  const split=team&&!routing&&!cur.draftId&&!blind&&!independent&&!delegation;
+  const cleanMode=mode==='worktrees'&&!split?'auto':['lead','synthesis','debate'].includes(mode)?'auto':mode;
   const workflow =
     team && cleanMode === 'auto' ? 'team' : cleanMode === 'auto' || (cleanMode === 'team' && !team) ? 'parallel' : cleanMode;
   const canLead=!note&&!blind&&!independent&&!!targets.length;
@@ -1451,14 +1452,16 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                   {project.write && <option value="build">Build</option>}
                 </select>
               )}
-              {native && project?.workspaceKey && (
+               {workflow==='worktrees'&&<small>Assign separate files to each writer. Compatible edits become one draft for review.</small>}
+                {native && project?.workspaceKey && (
                 <IconButton title="Workspace access and subagents" click={() => open('Native workspace')}>
                   <ShieldCheck />
                 </IconButton>
               )}
               {(targets.length > 1||canLead) && (
                 <select aria-label="Reply mode" value={flow||workflow} onChange={(e) => O(e.target.value)}>
-                  {team && <option value="team">Build + review</option>}
+                   {team && <option value="team">Build + review</option>}
+                  {split&&<option value="worktrees">Parallel worktrees</option>}
                   <option value="parallel">{targets.length===1?'Direct':'Independent'}</option>
                   {canLead&&<option value="lead">Lead task</option>}
                   {canLead&&targets.length>1&&!routing&&preview.access!=='build'&&<>

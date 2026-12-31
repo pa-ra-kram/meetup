@@ -1,3 +1,4 @@
+import {openWorktree} from './worktrees.mjs';
 import fs from 'node:fs';
 import { join, dirname } from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
@@ -13,11 +14,11 @@ const exclude =
 function safe(name) {
   return allowed(name) && !exclude.test(name);
 }
-export function indexFiles(root) {
+export function indexFiles(root, plain=false) {
   if (fs.realpathSync(root) !== root) throw Error('Project path changed. Select the folder again.');
   let parent = root;
   while (!fs.existsSync(join(parent, '.git')) && parent !== dirname(parent)) parent = dirname(parent);
-  if (fs.existsSync(join(parent, '.git'))) {
+  if (!plain && fs.existsSync(join(parent, '.git'))) {
     const paths = execFileSync(
       'git',
       [
@@ -87,10 +88,10 @@ export function workspacePaths(project) {
   if (!root || project.root !== root) throw Error('Select the original project folder.');
   return [...readTree(root).keys()];
 }
-export function readTree(root) {
+export function readTree(root, plain=false) {
   const files = new Map();
   let size = 0;
-  for (const name of indexFiles(root)) {
+  for (const name of indexFiles(root,plain)) {
     const f = join(root, name),
       st = fs.lstatSync(f);
     if (!st.isFile() || st.nlink !== 1 || st.size > 120000) continue;
@@ -155,7 +156,7 @@ export function draftStatus(project, batch, report, reverse = false) {
   };
 }
 const instance=randomUUID();
-export function copyProject(project, draft, source, slot) {
+export function copyProject(project, draft, source, slot, parallel=false) {
   const root = folder(project?.root);
   if (!root || root !== project.root) throw Error('Choose the original project folder first.');
   const before = source ?? readTree(root);
@@ -163,9 +164,11 @@ export function copyProject(project, draft, source, slot) {
   // Never adopt or remove a pre-existing directory.
   const stable=slot && join(data,'work','slot-'+createHash('sha256').update(JSON.stringify([instance,root,slot])).digest('hex'));
   if(stable) fs.mkdirSync(stable,{mode:0o700});
-  const dir=fs.realpathSync(stable || fs.mkdtempSync(join(data,'work/project-')));
-  const clean = () => fs.rmSync(dir, { recursive: true, force: true });
+  const container=fs.realpathSync(stable || fs.mkdtempSync(join(data,'work/project-')));
+  const clean = () => fs.rmSync(container, { recursive: true, force: true });
   try {
+    const tree=parallel?openWorktree(container):undefined;
+    const dir=tree?.dir||container;
     for (const [name, body] of before) {
       fs.mkdirSync(dirname(join(dir, name)), { recursive: true });
       fs.writeFileSync(join(dir, name), body, { flag: 'wx' });
@@ -175,7 +178,8 @@ export function copyProject(project, draft, source, slot) {
         throw Error('Draft belongs to another project.');
       writeChanges({ ...draft, root: dir }, false);
     }
-    const initial = draft ? readTree(dir) : before;
+    const initial = draft ? readTree(dir,parallel) : before;
+    tree?.checkpoint();
     return {
       dir,
       base: before,
@@ -183,13 +187,15 @@ export function copyProject(project, draft, source, slot) {
       paths: [...initial.keys()],
       clean,
       changed() {
-        if (fs.existsSync(join(dir, '.git'))) throw Error('Unexpected repository inside project copy.');
-        const after = readTree(dir);
+        if (!parallel && fs.existsSync(join(dir, '.git'))) throw Error('Unexpected repository inside project copy.');
+        // Do not invoke Git after the writer could have modified its config.
+        const after = readTree(dir,true);
         return after.size !== initial.size || [...after].some(([path, text]) => initial.get(path) !== text);
       },
       changes() {
-        if (fs.existsSync(join(dir, '.git'))) throw Error('Unexpected repository inside project copy.');
-        const after = readTree(dir);
+        if (!parallel && fs.existsSync(join(dir, '.git'))) throw Error('Unexpected repository inside project copy.');
+        // Do not invoke Git after the writer could have modified its config.
+        const after = readTree(dir,true);
         // Revisions are cumulative against the checkout, not the previous draft.
         if (
           draft &&

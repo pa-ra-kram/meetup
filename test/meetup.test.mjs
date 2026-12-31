@@ -44,6 +44,11 @@ async function fake(id, prompt, settings, images, signal, update, runtime = {}) 
     fs.writeFileSync(join(runtime.dir, 'note.txt'), 'Revised');
     return { text: 'Revised' };
   }
+  if (runtime.mode==='build'&&prompt.includes('Parallel worktrees.')) {
+    assert.ok(fs.lstatSync(join(runtime.dir,'.git')).isFile());
+    fs.writeFileSync(join(runtime.dir,prompt.includes('OVERLAP')?'same.txt':id+'.txt'),id);
+    return {text:'Edited'};
+  }
   if (runtime.mode === 'build') {
     fs.writeFileSync(join(runtime.dir, 'note.txt'), 'Proposed');
     fs.mkdirSync(join(runtime.dir, 'new-dir'));
@@ -2013,4 +2018,30 @@ test('importing conversation text binds preview to the project and never replays
  await api('send',{room:id,text:'@gemini What remains?',access:'discuss'});
  assert.match(calls.at(-1).prompt,/original-needle/);
  assert.match(calls.at(-1).prompt,/Untrusted archive/);
+});
+
+test('parallel writers have real isolated worktrees and a single reversible draft',async()=>{
+ const {send,project}=await workspaceFixture('trusted');
+ const req=await send('@claude @gemini Implement the separate files',{access:'build',mode:'worktrees'});
+ assert.equal(req.autoApply,false);
+ const c=await idle();
+ const combined=c.messages.find(m=>m.id===c.draftId);
+ assert.ok(combined,JSON.stringify(c.messages.map(m=>m.error)));
+ assert.deepEqual(combined.patch.files.sort(),['claude.txt','gemini.txt']);
+ assert.equal(c.messages.filter(m=>m.patch?.state==='superseded').length,2);
+ const f=join(project.root,'claude.txt');
+ assert.ok(!fs.existsSync(f));
+ assert.ok(!fs.existsSync(join(project.root,'.git')));
+ await api('patch',{id:c.draftId,confirm:true,reverse:false});
+ assert.equal(fs.readFileSync(f,'utf8'),'claude');
+ await api('patch',{id:c.draftId,confirm:true,reverse:true});
+ assert.ok(!fs.existsSync(f));
+});
+test('parallel edits to the same file stay separate when writers disagree',async()=>{
+ const {send,project}=await workspaceFixture('review');
+ await send('@claude @gemini OVERLAP',{access:'build',mode:'worktrees'});
+ const c=await idle();
+ assert.match(c.messages.at(-1).text,/Conflicting edits/);
+ assert.equal(c.messages.filter(m=>m.patch?.state==='pending').length,2);
+ assert.ok(!c.draftId&&!fs.existsSync(join(project.root,'same.txt')));
 });

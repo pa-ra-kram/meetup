@@ -1,3 +1,5 @@
+import {combineChanges} from './worktrees.mjs';
+import {readTree} from './workspace.mjs';
 import {transferPlan} from './transfer.mjs';
 import { handoffNote,publishNote } from './handoff.mjs';
 import { scheduleCheck,runDue } from './schedule.mjs';
@@ -410,6 +412,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     };
     if(user.access==='build') phase(user.flow==='lead'?'Planning':'Building');
     else phase(user.access==='plan'?'Inspecting':'Discussing');
+    const parallel=mode==='worktrees';
     const team = mode === 'team' && user.access === 'build' && replies.length > 1;
     async function speak(m, prior, role, revisionOf) {
       const current = { ...user, role };
@@ -462,7 +465,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
           } else {
             workspace = frozen
               ? copyProject(project, undefined, reviewFiles)
-              : copyProject(project, draft?.batch, undefined, r.devSessions ? [prefix,r.id,m.by,current.access] : undefined);
+              : copyProject(project, draft?.batch, undefined, !parallel && r.devSessions ? [prefix,r.id,m.by,current.access] : undefined, parallel);
             current.sourceId = snapshotId(workspace.initial);
             current.checkout=checkout(project.root);
           }
@@ -533,7 +536,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         if (m.execution === 'Mac') {
           activity('Running on paired Mac');
           remoteResult = await mac(project, 'turn', {
-            batch: draft?.batch, snapshot: current.sourceId, by: m.by, prompt, images, mode: current.access,
+            parallel, batch: draft?.batch, snapshot: current.sourceId, by: m.by, prompt, images, mode: current.access,
             model: selectedModel(m.by, choices), effort: m.effort,
             persistent:ctx.persistent, resume:ctx.resume,
           }, ctl.signal, (text, line) => {
@@ -842,6 +845,45 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         const check = r.messages.find((x) => x.check?.proposal === m.id);
         if (check) buffer.push(check);
       }
+    } else if(parallel) {
+      phase('Parallel worktrees');
+      await Promise.all(replies.map(m=>speak(m,past,'writer')));
+      if(!user.run.halt) {
+        const ctl=new AbortController();
+        signalGroup.set('combine',ctl);
+        try{
+          if(replies.some(m=>blocked(m)||!m.patch))throw Error('Each writer must produce a clean draft. Inspect the individual results.');
+          const base=replies[0].patch.baseSnapshot;
+          if(!base||replies.some(m=>m.patch.baseSnapshot!==base))throw Error('Writers used different starting files.');
+          const parts=replies.map(m=>get('patch/'+m.id));
+          const merged=combineChanges(project,parts);
+          let source,files;
+          if(isMac(project.root))source=(await mac(project,'combine',{parts,base},ctl.signal)).snapshot;
+          else{
+            files=readTree(project.root);
+            if(snapshotId(files)!==base)throw Error('Files changed during parallel work.');
+            source=snapshotId(proposedFiles(files,merged));
+          }
+          ctl.signal.throwIfAborted();
+          const id=uid(),m={id,parent:user.id,by:'tool',role:'combined',status:'done',at:now(),
+            text:'Combined '+parts.length+' worktrees. Inspect the diff before applying.',
+            patch:{state:'pending',proposalId:id,revision:1,parts:replies.map(t=>t.id),files:merged.changes.map(c=>c.name),baseSnapshot:base,sourceSnapshot:source}};
+          save('patch/'+id,merged);
+          r.messages.push(m);r.draftId=id;
+          for(const t of replies)t.patch.state='superseded';
+          persist(r);
+          if(project.autoCheck){
+            phase('Checking');
+            const checked=isMac(project.root)?await mac(project,'verifyDraft',{batch:merged,by:order[0],proposal:id,repair:false},ctl.signal)
+              :await verifyEdit({project,base:files,batch:merged,message:m,signal:ctl.signal,activity:()=>{}});
+            if(checked.report.check.snapshot!==source)throw Error('Combined check snapshot changed.');
+            m.patch.check=checked.report.check;
+            r.messages.push(checked.report);
+          }
+        }catch(e){
+          r.messages.push({id:uid(),parent:user.id,by:'tool',status:'failed',at:now(),text:'Parallel work stopped. '+e.message,error:e.message});
+        }finally{signalGroup.delete('combine');persist(r)}
+      }
     } else if(!held) await Promise.all(replies.map((m) => speak(m, priorWork)));
     if(user.flow && !held && !user.run.halt){
       phase('Summarizing');
@@ -892,6 +934,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     const project = projectOf(r);
     const choice = workspaceMode(b, previous, project, order);
     const { access, automatic } = choice;
+    if(b.mode==='worktrees')must(order.length>1&&access==='build'&&!b.flow&&!b.blind&&!b.independent&&!b.delegation&&!r.draftId,'Parallel worktrees require multiple writers, Build and a clean draft selection.');
     const autoApply = !previousRun && choice.autoApply && (!r.draftId || !!b.blind);
     const interpret = needsInterpretation(b, choice, project, order);
     if (isMac(project?.root) && order.length && (interpret || access !== 'discuss')) {

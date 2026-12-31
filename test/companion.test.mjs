@@ -131,6 +131,10 @@ test(
       failure;
     const infer = async (by, prompt, choices, images, signal, update, runtime) => {
       const path = join(runtime.dir, 'sample.js');
+      if (prompt.includes('Parallel worktrees.')) {
+        fs.writeFileSync(join(runtime.dir,by+'.js'),by);
+        return {text:'Done'};
+      }
       calls++;
       if (runtime.mode === 'build') fs.writeFileSync(path, 'new');
       else assert.equal(fs.readFileSync(path, 'utf8'), 'new');
@@ -213,6 +217,15 @@ test(
     assert.equal(fs.readFileSync(file, 'utf8'), 'new');
     await patch({ confirm: true, reverse: true });
     assert.equal(fs.readFileSync(file, 'utf8'), 'old');
+    await api('send',{...turn,mode:'worktrees',text:'@chatgpt @claude Implement separate files'});
+    const combined=await wait(async()=>{const c=await api('chat',{room});return !c.busy&&c});
+    const merged=combined.messages.find(m=>m.id===combined.draftId);
+    assert.ok(merged, JSON.stringify(combined.messages.map(m=>m.error)));
+    assert.equal(merged.patch.files.length,2);
+    await api('patch',{room,id:merged.id,confirm:true,reverse:false});
+    assert.equal(fs.readFileSync(join(local,'claude.js'),'utf8'),'claude');
+    await api('patch',{room,id:merged.id,confirm:true,reverse:true});
+    assert.ok(!fs.existsSync(join(local,'claude.js')));
     const run = (op, args) =>
       execute(config, { op, args, project: p.id, root: p.root, write: true }, new AbortController().signal);
     await assert.rejects(run('cad', { name: 'execute_code' }), /Unknown/);

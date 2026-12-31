@@ -11,6 +11,7 @@ export function assignments(text, targets) {
 
 export function direction(current) {
   const { role, targets } = current;
+  if(role==='writer')return 'Parallel worktrees. Implement only the portion the human assigned to you. Peers are editing independent copies. Do not change shared files outside your assignment. If ownership is unclear, stop and explain. Do not commit or publish. Changes will be combined only if compatible, then held for review.';
   if (role === 'planner')
     return [
       'Act as lead. Inspect the workspace without editing. Give a short plan with acceptance checks for the current human request.',

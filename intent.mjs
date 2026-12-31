@@ -332,6 +332,7 @@ export function workspaceMode(message, history, project, targets) {
     access === 'build' &&
     !!text &&
     text !== '[quoted]' &&
+    message.mode!=='worktrees' &&
     !proposed &&
     project?.permission === 'trusted' &&
     targets.length > 0 &&

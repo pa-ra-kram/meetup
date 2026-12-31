@@ -1,5 +1,6 @@
 // Run from an installed copy. The workstation config is private and local:
 // neither project paths nor executable commands are accepted over the wire.
+import {combineChanges} from './worktrees.mjs';
 import fs from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -90,6 +91,15 @@ async function executeJob(config, job, signal, progress, infer) {
       throw Error('Mac proposal unavailable. Generate a new change.');
     batch = { ...args.batch, root: project.root };
   }
+  if(op==='combine'){
+    if(!project.write||!Array.isArray(args.parts)||args.parts.some(part=>!fs.existsSync(receipt(part))))throw Error('Missing workstation draft receipt.');
+    const merged=combineChanges({id,root},args.parts);
+    const base=readTree(project.root);
+    if(snapshotId(base)!==args.base)throw Error('Files changed during parallel work.');
+    const snapshot=snapshotId(proposedFiles(base,merged));
+    fs.writeFileSync(receipt(merged),'',{mode:0o600});
+    return {snapshot};
+  }
   if(op==='inspectSource')return inspectSource(project,batch,args.name);
   if(op==='console'){
     if(!share.trusted||!project.write)throw Error('Console requires a locally trusted Mac share.');
@@ -160,7 +170,7 @@ async function executeJob(config, job, signal, progress, infer) {
   if(args.resume && (!slot || !prior || prior.binding!==JSON.stringify(slot) || prior.source!==args.snapshot))
     throw Error('Mac session expired. Start a fresh turn.');
   if(prior) sessions.delete(args.resume);
-  const work = copyProject(project, batch,undefined,slot);
+  const work = copyProject(project, batch,undefined,slot,args.parallel===true);
   try {
     const snapshot = snapshotId(work.initial);
 
