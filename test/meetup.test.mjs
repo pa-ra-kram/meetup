@@ -1810,3 +1810,32 @@ test('debate keeps first and second rounds independent before synthesis',async()
  }
  await assert.rejects(send('@claude @gemini Implement',{mode:'parallel',flow:'debate',access:'build'}),/compatible/);
 });
+
+test('source view is bounded to the selected project and can show the exact draft',async()=>{
+ const {project,send}=await workspaceFixture('review');
+ const opts={key:project.workspaceKey,project:project.id,name:'note.txt'};
+ await assert.rejects(api('inspectSource',{...opts,key:'stale'}),/changed/);
+ await assert.rejects(api('inspectSource',{...opts,name:'../outside'}),/eligible/);
+ await send('@claude Implement this');const chat=await idle();
+ const src=await api('inspectSource',{...opts,draft:chat.draftId});
+ assert.equal(src.before,'Original');assert.equal(src.text,'Proposed');
+ assert.equal(src.snapshot,chat.messages[1].patch.sourceSnapshot);
+ await assert.rejects(api('console',{...opts,line:'npm test',confirm:true}),/Enable/);
+});
+test('commands require direct arguments and cannot silently change runner',async()=>{
+ const {commandArgs}=await import('../workspace.mjs');
+ for(const text of ['bash -c x','node --check ../outside','npm run lint && uname','node -e foo','npm install','npm run --prefix','python3 -m http.server'])
+ assert.throws(()=>commandArgs(text));
+ assert.deepEqual(commandArgs('npm run lint -- --check'),['npm','run','lint','--','--check']);
+});
+test('confirmed command runs in a disposable copy and logs output',hostChecks,async()=>{
+ const {project,file}=await workspaceFixture('review');
+ fs.writeFileSync(join(project.root,'run.js'),"require('fs').writeFileSync('note.txt','different');console.log('works')");
+ await api('project',{project:{...project,console:true}});
+ const opts={line:'node run.js',key:project.workspaceKey,project:project.id};
+ await assert.rejects(api('console',opts),/confirm/);
+ const result=await api('console',{...opts,confirm:true});
+ assert.ok(result.ok,result.text);assert.match(result.text,/works/);
+ assert.equal(fs.readFileSync(file,'utf8'),'Original');
+ assert.equal((await api('chat')).messages.at(-1).consoleResult,true);
+});

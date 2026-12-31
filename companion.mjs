@@ -17,6 +17,7 @@ import { validShare } from './bridge.mjs';
 import { localMcp } from './companion-mcp.mjs';
 import { allowed, fileAction, folder, mcp } from './tools.mjs';
 import {
+  consoleRun, inspectSource,
   applyPatch,
   copyProject,
   readTree,
@@ -88,6 +89,11 @@ async function executeJob(config, job, signal, progress, infer) {
     if (args.batch.project !== id || args.batch.root !== root || !fs.existsSync(receipt(args.batch)))
       throw Error('Mac proposal unavailable. Generate a new change.');
     batch = { ...args.batch, root: project.root };
+  }
+  if(op==='inspectSource')return inspectSource(project,batch,args.name);
+  if(op==='console'){
+    if(!share.trusted||!project.write)throw Error('Console requires a locally trusted Mac share.');
+    return consoleRun(project,batch,args.line,signal);
   }
   if(op==='checkout')return checkout(project.root)||{};
   if (op==='accountStatus') return status();

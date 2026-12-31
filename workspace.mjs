@@ -347,7 +347,7 @@ async function checkPort() {
   return port;
 }
 
-async function executeCheck(command, home, port, signal) {
+async function executeCheck(command, home, port, signal, custom) {
   const profile = `(version 1)
  (deny default)
  (allow process-exec process-fork sysctl-read mach-lookup file-read-metadata)
@@ -362,7 +362,7 @@ async function executeCheck(command, home, port, signal) {
      : ''
  }`;
   signal?.throwIfAborted();
-  const args = commands[command];
+  const args = custom ?? commands[command];
   const child = spawn('/usr/bin/sandbox-exec', ['-p', profile, '/usr/bin/env', ...args], {
     cwd: home,
     detached: true,
@@ -424,6 +424,40 @@ async function executeCheck(command, home, port, signal) {
     signal?.removeEventListener('abort', abort);
     clearTimeout(timeout);
   }
+}
+
+// Direct argv only. No shell interpolation, host environment, network or write-back.
+export function commandArgs(line) {
+  if(typeof line!=='string'||line.length>500||!/^[a-zA-Z0-9_./:@= +,-]+$/.test(line))
+    throw Error('Use a single command without shell syntax.');
+  const args=line.trim().split(/ +/);
+  if(args.some(s=>s.startsWith('/')||s.split('/').includes('..')))throw Error('Use relative paths.');
+  const [bin,cmd,name]=args;
+  if(bin==='node' && (['--test','--check','-c'].includes(cmd) || /^[\w./-]+\.(mjs|cjs|js)$/.test(cmd)&&!cmd.startsWith('-')))return args;
+  if(bin==='npm' && (cmd==='test'||(cmd==='run'&&/^[a-zA-Z0-9][\w.:-]*$/.test(name||''))) &&
+      args.slice(cmd==='test'?2:3).every((s,i)=>i?s!=='--':s==='--'))return args;
+  if(bin==='python3'&&((cmd==='-m'&&['unittest','compileall','py_compile'].includes(name))||
+      (/^[\w./-]+\.py$/.test(cmd)&&!cmd.startsWith('-'))))return args;
+  throw Error('Choose node, npm test, npm run <script>, python3 <file> or python3 -m unittest.');
+}
+export async function consoleRun(project,batch,line,signal) {
+  if(!project?.write||process.platform!=='darwin')throw Error('Requires a writable Mac workspace.');
+  const args=commandArgs(line);
+  const copy=copyProject(project,batch);
+  try{
+    const snapshot=snapshotId(copy.initial);
+    if(args[0]!=='python3')await copyDependencies(project.root,copy.dir);
+    const {ok,exitCode,text}=await executeCheck('console',copy.dir,undefined,signal,args);
+    return {ok,exitCode,text,snapshot};
+  }finally{copy.clean()}
+}
+
+export function inspectSource(project,batch,name) {
+  if(!project?.root||folder(project.root)!==project.root)throw Error('Choose an available workspace.');
+  const base=readTree(project.root);
+  const files=batch?proposedFiles(base,batch):base;
+  if(!files.has(name))throw Error('Choose an eligible text file.');
+  return {name,text:files.get(name),before:base.get(name),snapshot:snapshotId(files)};
 }
 
 export async function runCheck(project, batch, command, signal, applied = false, onVerified, source) {

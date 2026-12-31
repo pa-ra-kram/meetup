@@ -1,3 +1,4 @@
+import { Workbench } from './Workbench';
 import { Brief } from './Brief';
 import { RunControls, Inbox, Evidence } from './Inbox';
 import {Development} from './Development';
@@ -598,7 +599,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     V((v) => ({
       ...v,
       [k]: value,
-      ...(modal === 'Project' && (k === 'root' || k === 'permission') ? {milestones:''} : {}),
+      ...(modal === 'Project' && (k === 'root' || k === 'permission') ? {milestones:'',console:false} : {}),
       ...(k === 'root' && modal === 'Project' && v.permission === 'trusted' ? { permission: 'read' } : {}),
     }));
   const field = (key: string, title: string, rows = 0, placeholder = '', type = 'text') => (
@@ -887,6 +888,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
             </button>
           </div>
           <div className="grow" />
+          {project?.root && project.workspaceKey&&<button title="Workspace" className="secondary taskButton" onClick={()=>open('Workspace')}><FolderOpen/><span>Workspace</span></button>}
           {project?.root && (
             <button className="secondary taskButton" title="Project changes" onClick={openChanges}>
               <FileText />
@@ -1557,6 +1559,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
               </IconButton>
             </div>
             <div className="fields">
+              {modal==='Workspace'&&project&&<Workbench key={active+project.workspaceKey} room={cur} project={project} request={action} attach={name=>{D(v=>v+' #'+name+' ');close();input.current?.focus()}}/>}
               {modal === 'Project brief' && project&& <Brief key={active} project={project} request={action} select={select}/>}
               {modal === 'Work inbox' && <Inbox rooms={rooms} projects={projects} select={select} />}
               {modal === 'Chat backups' && <Backups api={api} refresh={refresh} />}
@@ -2092,7 +2095,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                 <>
                   {field('title', 'Project name', 0, 'Project name')}
                   <WorkspacePicker mac={mac} root={form.root} choose={root =>
-                    V(v => ({ ...v, root, milestones:'', permission:'read', autoCheck:false, autoRepair:false,
+                    V(v => ({ ...v, root, console:false, milestones:'', permission:'read', autoCheck:false, autoRepair:false,
                       connections:(v.connections || []).filter((id:string) => id !== 'mac-freecad') }))} />
                   {!macProject && field('root', lan ? 'Homeserver folder' : 'Local folder', 0, '/Users/.../project')}
                   <ProjectAccess form={form} editField={editField} permissions={permissions} macProject={!!macProject} macFolder={macFolder} />
@@ -2471,6 +2474,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                     shared on the next mention.
                   </p>
                   <h3>{form.request.tool}</h3>
+                  {form.consoleKey&&<p>Run on a disposable copy including the current draft. Output goes to chat. No network or write-back.</p>}
                   {form.historyRequest && <>
                     <p>Search for {String(form.request.args.q || 'recent messages')}. Choose another project only when you want to share its history here. Approval saves up to 10 excerpts in this chat for future participants.</p>
                     <select aria-label="Source project" value={form.source} disabled={working}
@@ -2497,7 +2501,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                   : 'Cancel'}
               </button>
               {![
-                'Project brief','Work inbox','Chat backups',
+                'Workspace','Project brief','Work inbox','Chat backups',
                 'Context',
                 'Connections',
                 'Decisions',

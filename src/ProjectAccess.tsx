@@ -55,6 +55,11 @@ export function ProjectAccess({
         Manual modes stay selected per chat in this browser. For ambiguous requests, Auto can use an
         additional call to the first recipient to choose a mode. MCP calls and subagents require approval.
       </p>
+      {form.root && ['review','trusted'].includes(form.permission) && (!macProject||macFolder?.trusted) && (
+        <label className="toggle"><input type="checkbox" checked={!!form.console} onChange={e=>editField('console',e.target.checked)} />
+        Allow owner-approved commands in temporary copies. Output is saved to chat. Scripts can run project code.
+        </label>
+      )}
       {macProject && macFolder?.milestones && form.permission === 'trusted' && (
         <label className="toggle">
           <input
