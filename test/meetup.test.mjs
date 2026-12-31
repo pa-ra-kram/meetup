@@ -2045,3 +2045,12 @@ test('parallel edits to the same file stay separate when writers disagree',async
  assert.equal(c.messages.filter(m=>m.patch?.state==='pending').length,2);
  assert.ok(!c.draftId&&!fs.existsSync(join(project.root,'same.txt')));
 });
+
+test('browser checks require current owner workspace and approval',async()=>{
+ const {project}=await workspaceFixture('review');
+ const b={project:project.id,key:project.workspaceKey,plan:{entry:'index.html'}};
+ await assert.rejects(api('browserCheck',b),/Confirm/);
+ await assert.rejects(api('browserCheck',{...b,confirm:true,key:'old'}),/Confirm/);
+ await assert.rejects(api('browserCheck',{...b,confirm:true,draft:'other'}),/Draft changed/);
+ await assert.rejects(api('browserCheck',{...b,confirm:true,plan:{entry:'x',site:'https://invalid.example'}}),/approved/);
+});

@@ -1,3 +1,4 @@
+import {BrowserCheck} from './BrowserCheck';
 import React, { useState, useEffect, useMemo } from 'react';
 type Obj = Record<string, any>;
 
@@ -51,12 +52,12 @@ export function Workbench({
   project,
   room,
   request,
-  attach,
+  owner,attach,
 }: {
   project: Obj;
   room: Obj;
   request: (name: string, b?: Obj) => Promise<any>;
-  attach: (name: string) => void;
+  owner:boolean;attach: (name: string) => void;
 }) {
   const [files, list] = useState<string[]>([]),
     [filter, find] = useState(''),
@@ -94,7 +95,7 @@ export function Workbench({
   return (
     <div className="bench">
       <div className="tabs">
-        {['Files', 'Preview', 'Console'].map((t) => (
+        {['Files', 'Preview',...(owner&&project.write?['Browser']:[]), 'Console'].map((t) => (
           <button key={t} className={t === tab ? 'selected' : ''} onClick={() => view(t)}>
             {t}
           </button>
@@ -121,7 +122,7 @@ export function Workbench({
           {error}
         </p>
       )}
-      {tab === 'Console' ? (
+      {tab==='Browser'? <BrowserCheck scope={scope} room={room} files={files} request={request}/>:tab === 'Console' ? (
         <>
           {!project.console ? (
             <p>

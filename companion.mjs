@@ -1,5 +1,6 @@
 // Run from an installed copy. The workstation config is private and local:
 // neither project paths nor executable commands are accepted over the wire.
+import {runBrowser} from './browser-check.mjs';
 import {combineChanges} from './worktrees.mjs';
 import fs from 'node:fs';
 import { join } from 'node:path';
@@ -99,6 +100,10 @@ async function executeJob(config, job, signal, progress, infer) {
     const snapshot=snapshotId(proposedFiles(base,merged));
     fs.writeFileSync(receipt(merged),'',{mode:0o600});
     return {snapshot};
+  }
+  if(op==='browserCheck'){
+    if(!project.write||args.plan?.site)throw Error('Select a writable workspace page.');
+    return runBrowser(project,batch,args.plan,signal);
   }
   if(op==='inspectSource')return inspectSource(project,batch,args.name);
   if(op==='console'){

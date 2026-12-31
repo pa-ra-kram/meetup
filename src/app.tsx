@@ -1566,7 +1566,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
               </IconButton>
             </div>
             <div className="fields">
-              {modal==='Workspace'&&project&&<>{profileId==='default'&&project.write&&<Schedule room={cur} project={project} request={action}/>}<Workbench key={active+project.workspaceKey} room={cur} project={project} request={action} attach={name=>{D(v=>v+' #'+name+' ');close();input.current?.focus()}}/></>}
+              {modal==='Workspace'&&project&&<>{profileId==='default'&&project.write&&<Schedule room={cur} project={project} request={action}/>}<Workbench owner={profileId==='default'} key={active+project.workspaceKey} room={cur} project={project} request={action} attach={name=>{D(v=>v+' #'+name+' ');close();input.current?.focus()}}/></>}
               {modal === 'Project brief' && project&& <Brief key={active} project={project} request={action} select={select}/>}
               {modal === 'Work inbox' && <><AlertToggle profile={profileId}/><Inbox rooms={rooms} projects={projects} select={select} /></>}
               {modal === 'Chat backups' && <>{profileId==='default'&&<Transfer projects={state.projects} api={api} refresh={refresh} select={select}/>}<Backups api={api} refresh={refresh} /></>}
