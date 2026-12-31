@@ -1,3 +1,4 @@
+import { Handoff } from './Handoff';
 import React, { useState, useEffect } from 'react';
 type Obj = Record<string, any>;
 export function Brief({
@@ -90,6 +91,7 @@ export function Brief({
               </button>
             ))}
           </details>
+          <Handoff request={request} />
           <h3>Shared context</h3>
           <p>
             Skills apply to every participant in this project. Relevant notes and approved excerpts are

@@ -1,3 +1,4 @@
+import { handoffNote,publishNote } from './handoff.mjs';
 import { scheduleCheck,runDue } from './schedule.mjs';
 import { assignments } from './coordination.mjs';
 import { projectLibrary, checkout } from './knowledge.mjs';
@@ -659,7 +660,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
             }
             ctl.signal.throwIfAborted();
             if (team && clean) reviewFiles = remoteResult?.sourceSnapshot ?? proposedFiles(workspace.base, batch);
-            if (current.autoApply && single && clean && verified && !m.warning && !team && !requestFrom(result.text)) {
+            if (!user.run.halt && current.autoApply && single && clean && verified && !m.warning && !team && !requestFrom(result.text)) {
               m.patch.state = 'applying';
               activity('Saved checkpoint for ' + m.patch.files.join(', '));
               persist(r);
@@ -1244,6 +1245,50 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       }
     }
     if (action === 'patch' && b.confirm && projectOf(r)?.root) must(canWrite(projectOf(r).root), busyMessage);
+    if (action === 'handoff') {
+      const p = must(projectOf(r), 'Choose a project.');
+      must(!jobs.has(r.id), 'Wait for the current run to finish.');
+      if (!b.confirm) return handoffNote(r, p, prefix ? [] : connections);
+      must(!prefix && b.confirm === true, 'Only the owner can publish.');
+      jobs.set(r.id, true);
+      try {
+        return await publishNote(r, p, connections, b, persist, (c, request) =>
+          mcp(c, origin, saveConnections, { request, readMcp }),
+        );
+      } finally {
+        jobs.delete(r.id);
+        notify();
+      }
+    }
+    if (action === 'resumeRun') {
+      const last = r.messages.findLast((m) => m.by === 'user');
+      must(
+        last?.id === b.id &&
+          last?.run?.stage === 'Paused' &&
+          !last.blind &&
+          !last.independent &&
+          r.project === last.run.project &&
+          last.workspaceKey === projectOf(r)?.workspaceKey &&
+          b.confirm === true,
+        'Paused task or permissions changed. Start a new turn.',
+      );
+      return send(
+        r,
+        {
+          text:
+            last.targets.map((id) => '@' + id).join(' ') +
+            ' Resume the paused task from the preceding request. Check current files and draft first. Do not repeat completed actions. No publication.',
+          mode: last.mode,
+          flow: last.flow,
+          access: last.access,
+          expected: last.targets,
+          workspaceKey: last.workspaceKey,
+          files: [],
+        },
+        [],
+        last.id,
+      );
+    }
     if(action==='schedule'){
       must(!prefix&&!jobs.has(r.id),'Only the owner can schedule checks in an idle room.');
       scheduleCheck(r,projectOf(r),b);

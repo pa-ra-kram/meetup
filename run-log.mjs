@@ -17,10 +17,13 @@ export function workSummary(r, busy) {
   return {
     id: user?.id,
     at: user?.at,
-    stage: !busy&&r.schedule?.result&&r.schedule.finished>=(run?.finished||0)?r.schedule.result:state || (r.schedule?.at?'Scheduled':'Finished'),
+    stage:
+      !busy && r.schedule?.result && r.schedule.finished >= (run?.finished || 0)
+        ? r.schedule.result
+        : state || (r.schedule?.at ? 'Scheduled' : 'Finished'),
     lead: user?.targets[0],
     pending: awaiting.map((m) => m.id),
-    needs: !!needs||['Failed','Interrupted','Access changed','Unavailable'].includes(r.schedule?.result),
+    needs: !!needs || ['Failed', 'Interrupted', 'Access changed', 'Unavailable'].includes(r.schedule?.result),
     device: run?.device,
     closed: run?.finished,
   };
@@ -47,7 +50,8 @@ export function evidence(r) {
           .filter((x) => x.parent === m.id)
           .map((x) => ({
             participant: x.by,
-          base: x.checkout?.head, references: x.contextSources?.map(s=>s.id),
+            base: x.checkout?.head,
+            references: x.contextSources?.map((s) => s.id),
             role: x.role,
             status: x.status,
             verdict: x.verdict,
@@ -71,12 +75,15 @@ export function evidence(r) {
 export function startRun(user, project, previous) {
   const stage = user.interpret
     ? 'Routing'
-    : user.access === 'build'
-      ? 'Building'
-      : user.access === 'plan'
-        ? 'Inspecting'
-        : 'Discussing';
+    : user.flow === 'lead' && user.access === 'build'
+      ? 'Planning'
+      : user.access === 'build'
+        ? 'Building'
+        : user.access === 'plan'
+          ? 'Inspecting'
+          : 'Discussing';
   return {
+    project: project?.id || '',
     started: user.at,
     stage,
     steps: [{ stage, at: user.at }],

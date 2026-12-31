@@ -1839,3 +1839,154 @@ test('confirmed command runs in a disposable copy and logs output',hostChecks,as
  assert.equal(fs.readFileSync(file,'utf8'),'Original');
  assert.equal((await api('chat')).messages.at(-1).consoleResult,true);
 });
+
+test('resuming a paused build restarts with a fresh draft and no automatic writes', async () => {
+  const { send, file } = await workspaceFixture('trusted');
+  await send('@claude Implement WAIT', { access: 'build' });
+  const id = (await api('chat')).messages[0].id;
+  await api('control', { id, kind: 'pause' });
+  await idle();
+  const res = await api('resumeRun', { id, confirm: true });
+  assert.equal(res.autoApply, false);
+  const chat = await idle();
+  assert.equal(chat.messages.at(-1).patch.state, 'pending');
+  assert.equal(fs.readFileSync(file, 'utf8'), 'Original');
+  await assert.rejects(api('resumeRun', { id, confirm: true }), /changed/);
+  const handoff = await api('handoff');
+  assert.match(handoff.content, /pending/);
+  assert.doesNotMatch(handoff.content, /WAIT|note.txt/);
+  await assert.rejects(api('handoff', { confirm: true, revision: handoff.revision }), /unavailable/);
+});
+test('project handoffs require the reviewed destination and are never automatically retried', async () => {
+  const { handoffNote, publishNote } = await import('../handoff.mjs');
+  const p = {
+    id: 'project',
+    write: true,
+    notion: 'https://app.notion.com/p/' + 'a'.repeat(32),
+    connections: ['n'],
+  };
+  const cs = [
+    { id: 'n', url: 'https://mcp.notion.com/mcp', name: 'notion', tools: [{ name: 'notion-update-page' }] },
+  ];
+  const room = {
+    id: 'chat',
+    messages: [
+      {
+        id: 'm',
+        targets: ['chatgpt'],
+        access: 'plan',
+        run: { project: p.id, started: 10, finished: 500, stage: 'Finished', device: 'Server' },
+      },
+    ],
+  };
+  const note = handoffNote(room, p, cs);
+  const b = { confirm: true, revision: note.revision };
+  let calls = 0;
+  const send = () =>
+    publishNote(
+      room,
+      p,
+      cs,
+      b,
+      () => {},
+      async (c, req) => {
+        calls++;
+        assert.equal(req.args.content, note.content);
+        return '{"error":false}';
+      },
+    );
+  p.notion = p.notion.replace(/a{32}/, 'b'.repeat(32));
+  await assert.rejects(send(), /changed/);
+  p.notion = p.notion.replace(/b{32}/, 'a'.repeat(32));
+  await send();
+  await assert.rejects(send(), /already/);
+  assert.equal(calls, 1);
+});
+
+test('handoff never publishes to a different project or replays an uncertain write', async () => {
+  const { handoffNote, publishNote } = await import('../handoff.mjs');
+  const p = {
+    id: 'project',
+    workspaceKey: 'current',
+    write: true,
+    notion: 'https://app.notion.com/p/' + 'a'.repeat(32),
+    connections: ['n'],
+  };
+  const cs = [
+    { id: 'n', url: 'https://mcp.notion.com/mcp', name: 'notion', tools: [{ name: 'notion-update-page' }] },
+  ];
+  const m = {
+    id: 'm',
+    workspaceKey: 'current',
+    targets: ['claude'],
+    access: 'build',
+    run: { project: 'other', started: 10, finished: 500, stage: 'Awaiting review', device: 'Server' },
+  };
+  const room = {
+    id: 'chat',
+    messages: [
+      m,
+      {
+        id: 'x',
+        parent: m.id,
+        patch: { files: ['private'], revision: 1, state: 'undone', check: { command: 'verify', ok: true } },
+      },
+    ],
+  };
+  let calls = 0;
+  const note = () => handoffNote(room, p, cs);
+  const send = () =>
+    publishNote(
+      room,
+      p,
+      cs,
+      { confirm: true, revision: note().revision },
+      () => {},
+      async () => {
+        calls++;
+        throw Error('timed out');
+      },
+    );
+  assert.equal(note().page, undefined);
+  await assert.rejects(send(), /unavailable/);
+  m.run.project = p.id;
+  m.workspaceKey = 'former';
+  await assert.rejects(send(), /unavailable/);
+  m.workspaceKey = p.workspaceKey;
+  assert.match(note().content, /undone/);
+  assert.doesNotMatch(note().content, /private|passed|Awaiting review/);
+  await assert.rejects(send(), /timed out/);
+  await assert.rejects(send(), /already/);
+  assert.equal(calls, 1);
+});
+
+test('disconnecting the progress stream and retrying delivery never replays a running build', async () => {
+  const { send, file } = await workspaceFixture('review');
+  const subscribe = async () => {
+    const response = await fetch(origin + '/events?room=' + room, { signal: AbortSignal.timeout(5000) });
+    assert.equal(response.status, 200);
+    const reader = response.body.getReader();
+    assert.match(new TextDecoder().decode((await reader.read()).value), /connected/);
+    return reader;
+  };
+  const first = await subscribe();
+  const start = calls.length;
+  const requestId = 'c243cf85-aca5-4827-bb1d-44fcb6366030';
+  const deliver = () => send('@claude Implement WAIT', { access: 'build', requestId });
+  const original = await deliver();
+  await first.cancel();
+  const second = await subscribe();
+  try {
+    assert.deepEqual(await deliver(), original);
+    const current = await api('chat');
+    assert.equal(current.busy, true);
+    assert.equal(current.messages.filter((m) => m.requestId === requestId).length, 1);
+    assert.equal(calls.length, start + 1);
+    await api('control', { id: current.messages[0].id, kind: 'pause' });
+    const paused = await idle();
+    assert.equal(paused.messages[0].run.stage, 'Paused');
+    assert.equal(fs.readFileSync(file, 'utf8'), 'Original');
+  } finally {
+    await second.cancel();
+  }
+});

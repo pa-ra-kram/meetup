@@ -195,6 +195,9 @@ export function Workbench({
               });
             }}
           >
+            <option disabled value="">
+              Select a file
+            </option>
             {matching.slice(0, 500).map((f) => (
               <option key={f} value={f}>
                 {f}

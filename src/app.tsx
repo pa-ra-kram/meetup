@@ -1103,7 +1103,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                         <pre>{m.activity.join('\n')}</pre>
                       </details>
                     )}
-                    {m.role&&<small className="runRole">{m.reviewFocus||m.role}</small>}
+                    {!developer&&m.role&&<small className="runRole">{m.reviewFocus||m.role}</small>}
                     {m.contextSources?.length>0&&<small>Context / {m.contextSources.map((s:Obj)=>s.name).join(', ')}</small>}
                     {developer && m.snapshot && <small>Review source {m.snapshot.slice(0, 12)}</small>}
                     {m.quota && <div className="warning">{m.quota}</div>}

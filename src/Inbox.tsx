@@ -62,7 +62,9 @@ export function Inbox({
         <input type="search" value={filter} onChange={(e) => setFilter(e.target.value)} />
       </label>
       {!active.length && (
-        <p>{query ? 'No matching chats.' : 'Runs and pending approvals across your chats will appear here.'}</p>
+        <p>
+          {query ? 'No matching chats.' : 'Runs and pending approvals across your chats will appear here.'}
+        </p>
       )}
       {active
         .filter((r) => r.schedule?.at)
@@ -185,6 +187,23 @@ export function RunControls({
       {!busy && run.stage === 'Paused' && (
         <div className="steer">
           <strong>Paused</strong>
+          {!user.independent && !user.blind && (
+            <button
+              disabled={working || hasFiles || !!draft}
+              onClick={async () => {
+                set(true);
+                try {
+                  await request('resumeRun', { id: user.id, confirm: true });
+                } catch (e) {
+                  fail(e as Error);
+                } finally {
+                  set(false);
+                }
+              }}
+            >
+              Resume for review
+            </button>
+          )}
           <button
             onClick={() =>
               prepare(
