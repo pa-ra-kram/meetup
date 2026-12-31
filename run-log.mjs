@@ -4,7 +4,7 @@ export function workSummary(r, busy) {
   const awaiting = r.messages.filter(
     (m) => !m.historical && ((m.request && !m.executed) || m.patch?.state === 'pending'),
   );
-  if (!user && !awaiting.length && !busy) return;
+  if (!user && !awaiting.length && !busy && !r.schedule) return;
   const run = user?.run;
   const turns = user ? r.messages.filter((m) => m.parent === user.id) : [];
   const patch = turns.findLast((m) => m.patch)?.patch;
@@ -17,10 +17,10 @@ export function workSummary(r, busy) {
   return {
     id: user?.id,
     at: user?.at,
-    stage: state || 'Finished',
+    stage: !busy&&r.schedule?.result&&r.schedule.finished>=(run?.finished||0)?r.schedule.result:state || (r.schedule?.at?'Scheduled':'Finished'),
     lead: user?.targets[0],
     pending: awaiting.map((m) => m.id),
-    needs: !!needs,
+    needs: !!needs||['Failed','Interrupted','Access changed','Unavailable'].includes(r.schedule?.result),
     device: run?.device,
     closed: run?.finished,
   };

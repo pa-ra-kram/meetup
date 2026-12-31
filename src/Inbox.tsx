@@ -48,6 +48,17 @@ export function Inbox({
   return (
     <div className="runInbox">
       {!active.length && <p>Runs and pending approvals across your chats will appear here.</p>}
+      {active
+        .filter((r) => r.schedule?.at)
+        .map((r) => (
+          <button key={'scheduled' + r.id} onClick={() => select(r.id)}>
+            <span>
+              {r.title}
+              <small>Scheduled check</small>
+            </span>
+            <b>{new Date(r.schedule.at).toLocaleString()}</b>
+          </button>
+        ))}
       {groups.map(
         ([title, list]) =>
           !!list.length && (

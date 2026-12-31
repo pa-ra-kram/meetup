@@ -1,3 +1,4 @@
+import { scheduleCheck,runDue } from './schedule.mjs';
 import { assignments } from './coordination.mjs';
 import { projectLibrary, checkout } from './knowledge.mjs';
 import { startRun, workSummary, evidence, controlRun } from './run-log.mjs';
@@ -151,6 +152,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     notify();
   };
   for (const r of rooms) {
+    if(r.schedule?.result==='Checking')Object.assign(r.schedule,{result:'Interrupted',finished:now()});
     for(const m of r.messages) if(m.run && !m.run.finished)
       {
         for(const q of m.run.questions||[]) if(!q.finished)Object.assign(q,{error:'Interrupted',finished:now()});
@@ -1191,6 +1193,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     if (action === 'room') {
       must(!jobs.has(r.id), 'Wait until all participants finish.');
       must(!b.project || projects.some((p) => p.id === b.project), 'Project not found.');
+      if(r.project!==b.project||b.archived)delete r.schedule;
       if (r.project !== b.project) delete r.draftId;
       Object.assign(r, {
         title: b.title.trim() || 'New chat',
@@ -1241,6 +1244,12 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       }
     }
     if (action === 'patch' && b.confirm && projectOf(r)?.root) must(canWrite(projectOf(r).root), busyMessage);
+    if(action==='schedule'){
+      must(!prefix&&!jobs.has(r.id),'Only the owner can schedule checks in an idle room.');
+      scheduleCheck(r,projectOf(r),b);
+      persist(r);
+      return {};
+    }
     if(action==='inspectSource'||action==='console'){
       const project=must(projectOf(r),'Choose a project.');
       must(project.workspaceKey&&project.workspaceKey===b.key&&project.id===b.project,'Project changed. Reopen Workspace.');
@@ -1708,9 +1717,19 @@ export function start(port = 4317, infer = run, discover = providerModels, readM
       res.end(JSON.stringify({ error: e.message }));
     }
   });
-  server.on('close', () => db.close());
+  let checking=false;
+  const scheduler=setInterval(async()=>{
+    if(checking||!server.ready||updating||process.env.MEETUP_REHEARSAL==='1'||[...profiles.values()].some(p=>p.jobs.size))return;
+    checking=true;
+    try{await runDue(profile('default'))}
+    catch{console.error('Unable to record scheduled check.')}
+    finally{checking=false}
+  },15000);
+  scheduler.unref();
+  server.on('close', () => {clearInterval(scheduler);db.close()});
   server.listen(port, '127.0.0.1');
   server.stop = () => {
+    clearInterval(scheduler);
     bridge?.stop();
     for (const { activeControllers, watchers } of profiles.values()) {
       for (const group of activeControllers.values()) for (const ctl of group.values()) ctl.abort();
@@ -1722,6 +1741,7 @@ export function start(port = 4317, infer = run, discover = providerModels, readM
 }
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const s = start(Number(process.env.MEETUP_PORT || 4317));
+  s.once('listening',()=>{s.ready=true});
   process.on('SIGTERM', () => s.stop());
   process.on('SIGINT', () => s.stop());
 }

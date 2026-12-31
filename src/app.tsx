@@ -1,3 +1,4 @@
+import { AlertToggle, Alerts, Schedule } from './Schedule';
 import { Workbench } from './Workbench';
 import { Brief } from './Brief';
 import { RunControls, Inbox, Evidence } from './Inbox';
@@ -869,6 +870,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
         </div>
       </aside>
       <main>
+        <Alerts profile={profileId} rooms={rooms}/>
         <header>
           {collapsed && (
             <IconButton title="Show sidebar" click={() => C(false)}>
@@ -1559,9 +1561,9 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
               </IconButton>
             </div>
             <div className="fields">
-              {modal==='Workspace'&&project&&<Workbench key={active+project.workspaceKey} room={cur} project={project} request={action} attach={name=>{D(v=>v+' #'+name+' ');close();input.current?.focus()}}/>}
+              {modal==='Workspace'&&project&&<>{profileId==='default'&&project.write&&<Schedule room={cur} project={project} request={action}/>}<Workbench key={active+project.workspaceKey} room={cur} project={project} request={action} attach={name=>{D(v=>v+' #'+name+' ');close();input.current?.focus()}}/></>}
               {modal === 'Project brief' && project&& <Brief key={active} project={project} request={action} select={select}/>}
-              {modal === 'Work inbox' && <Inbox rooms={rooms} projects={projects} select={select} />}
+              {modal === 'Work inbox' && <><AlertToggle profile={profileId}/><Inbox rooms={rooms} projects={projects} select={select} /></>}
               {modal === 'Chat backups' && <Backups api={api} refresh={refresh} />}
               {modal === 'Changes' && (
                 <>
