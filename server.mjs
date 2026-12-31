@@ -1,3 +1,4 @@
+import { providerLogin } from './provider-login.mjs';
 import {journey,runBrowser,sites} from './browser-check.mjs';
 import {combineChanges} from './worktrees.mjs';
 import {readTree} from './workspace.mjs';
@@ -1611,6 +1612,14 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
   }
   return {
     api,
+    clearSignInWarning(id) {
+      const history = get('providerHealth', {});
+      if (history[id]?.notice?.startsWith('Last request failed authentication.')) {
+        delete history[id].notice;
+        save('providerHealth', history);
+        notify();
+      }
+    },
     settings,
     watchers,
     activeControllers,
@@ -1682,6 +1691,9 @@ export function start(port = 4317, infer = run, discover = providerModels, readM
     return name;
   }
   const installRoot = process.env.MEETUP_RELEASE && process.env.MEETUP_INSTALL_ROOT;
+  const login = providerLogin({ connected(provider) {
+    for (const selected of profiles.values()) selected.clearSignInWarning(provider);
+  }});
   let updating = false;
   async function update(selected, body) {
     const r = must(
@@ -1749,6 +1761,10 @@ export function start(port = 4317, infer = run, discover = providerModels, readM
       !updating || ['profiles', 'state', 'chat'].includes(action),
       'Local update in progress. Wait until it finishes.',
     );
+    if (action === 'provider-login') {
+      must(access && id === 'default', 'Only the server owner can reconnect accounts.');
+      return login.handle(body);
+    }
     if (action === 'scanMcp' || action === 'importMcp')
       must(id === 'default', 'Use the original profile to import MCP settings.');
     if (action === 'deployPreview' || action === 'deployLocal') {
@@ -1836,6 +1852,11 @@ export function start(port = 4317, infer = run, discover = providerModels, readM
         return;
       }
       if (req.method === 'POST' && u.pathname.startsWith('/api/')) {
+        const signIn = u.pathname === '/api/provider-login';
+        if (signIn) {
+          must(access && req.headers['x-meetup-profile'] === 'default' && !u.search,
+            'Only the server owner can reconnect accounts.');
+        }
         must(
           req.headers['x-meetup'] === '1' && req.headers['content-type'] === 'application/json',
           'Blocked request.',
@@ -1844,12 +1865,15 @@ export function start(port = 4317, infer = run, discover = providerModels, readM
         let size = 0;
         for await (const chunk of req) {
           size += chunk.length;
-          must(size <= 24000000, 'Upload exceeds size limit.');
+          must(size <= (signIn ? 4096 : 24000000), 'Request exceeds size limit.');
           chunks.push(chunk);
         }
+        let body;
+        try { body = JSON.parse(Buffer.concat(chunks)); }
+        catch { throw Error('Invalid request body.'); }
         const result = await dispatch(
           u.pathname.slice(5),
-          JSON.parse(Buffer.concat(chunks)),
+          body,
           req.headers['x-meetup-profile'],
         );
         res.setHeader('Content-Type', 'application/json');
@@ -1883,9 +1907,10 @@ export function start(port = 4317, infer = run, discover = providerModels, readM
     finally{checking=false}
   },15000);
   scheduler.unref();
-  server.on('close', () => {clearInterval(scheduler);db.close()});
+  server.on('close', () => {login.stop();clearInterval(scheduler);db.close()});
   server.listen(port, '127.0.0.1');
   server.stop = () => {
+    login.stop();
     clearInterval(scheduler);
     bridge?.stop();
     for (const { activeControllers, watchers } of profiles.values()) {

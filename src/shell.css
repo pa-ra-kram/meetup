@@ -728,3 +728,33 @@ article.historyMatch {
   max-height: calc(96dvh - 62px);
   object-fit: contain;
 }
+
+.loginBox {
+  width: min(420px, 94vw);
+  max-height: 92dvh;
+  padding: 24px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: white;
+  color: var(--ink);
+  box-shadow: 0 12px 48px #18192124;
+}
+.loginBox::backdrop { background: #10131b61; }
+.loginBox h2 { font-size: 19px; margin: 0; letter-spacing: -0.3px; }
+.loginBox .loginHost { margin: 4px 0 20px; color: var(--muted); font-size: 13px; }
+.loginBox .loginLink { display: inline-flex; align-items: center; gap: 6px; font-weight: 550; }
+.loginBox small { display: block; margin-top: 5px; }
+.loginBox label { display: block; font-weight: 550; font-size: 13px; }
+.loginBox input {
+  width: 100%;
+  margin: 6px 0 0;
+  font-size: 16px;
+  border: 1px solid #b5b7bd;
+  border-radius: 7px;
+  padding: 9px 10px;
+}
+.loginBox input:focus { outline: 2px solid var(--focus); }
+.loginActions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 24px; flex-wrap: wrap; }
+.loginBox [role="alert"] { font-size: 13px; color: #993d2c; }
+.deviceCode { display: block; font: 600 22px ui-monospace, monospace; letter-spacing: 0.07em; user-select: all; }
+.messages .reconnect { margin-right: 12px; }

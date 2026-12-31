@@ -9,6 +9,7 @@ import {ProjectAccess} from './ProjectAccess';
 import { GoogleDocs, type GoogleStatus } from './GoogleDocs';
 import { WorkspacePicker, MacStatus, type Companion } from './Mac';
 import { MacGit } from './MacGit';
+import { Reconnect, accountMessage, needsLogin } from './Reconnect';
 import { ProviderHealth } from './ProviderHealth';
 import {post, Avatar, IconButton, extraction, readAttachment} from './chat-ui';
 import { UpdateShortcut } from './UpdateShortcut';
@@ -257,6 +258,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
   }, [jump, room?.id, active]);
   useEffect(() => {
     const onkey = (e: KeyboardEvent) => {
+      if (document.querySelector('dialog[open]')) return;
       if (e.key === 'Escape') {
         L('');
         Z('');
@@ -648,6 +650,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
   function retryMessage(m: Obj) {
     const original = visible.find(x => x.id === m.parent);
     if (!original) return;
+    if(feedbackBlocked && !window.confirm("Replace the current draft with this retry?")) return;
     close();
     reset();
     setAccess(original.automatic ? 'auto' : original.access || 'auto');
@@ -1218,7 +1221,10 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                         <Square /> Stop
                       </button>
                     )}
-                    {m.error && <div className="warning">{m.error}</div>}
+                    {m.error && <div className="warning">{accountMessage(m.error, m.execution !== 'Mac')}</div>}
+                    {m.error && needsLogin(m.error) && profileId === 'default' && !state.rehearsal && m.execution !== 'Mac' && (
+                      <Reconnect provider={m.by} retry={!cur.busy && m.parent ? () => retryMessage(m) : undefined} />
+                    )}
                     {m.error && labels[m.by] && m.parent && !cur.busy && (
                       <button className="retry failedReply" onClick={() => retryMessage(m)}>
                         <RefreshCw /> Retry in composer
@@ -2298,7 +2304,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                 </>
               )}
               {modal === 'Models' && (
-                <ModelSettings key={JSON.stringify([active,project?.workspaceKey])} form={form} V={V}
+                <ModelSettings owner={profileId==='default'&&!state.rehearsal} key={JSON.stringify([active,project?.workspaceKey])} form={form} V={V}
                   settings={settings} request={action} device={project?.root?.startsWith('mac:')?'mac':'server'} />
               )}
               {modal === 'Connections' && (
@@ -2310,7 +2316,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                       const result = await api('connectGoogle');
                       editField('urlToOpen', result.url);
                     })} />}
-                  {!state.rehearsal && <ProviderHealth check={()=>api('providerHealth')}/>}
+                  {!state.rehearsal && <ProviderHealth owner={profileId==='default'} check={()=>api('providerHealth')}/>}
                 {!state.rehearsal && project?.root?.startsWith('mac:') && <ProviderHealth device="Mac" check={()=>action('providerHealth',{device:'mac'})}/>}
                   <p>
                     Add a trusted MCP server. On a server installation the endpoint must also be approved on the host. Select it inside a project to expose its tools. Settings and tokens are stored unencrypted on the Meetup host.

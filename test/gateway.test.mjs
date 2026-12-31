@@ -131,7 +131,14 @@ test(
     assert.equal((await request('/login', owner, { origin: 'https://other.test' })).status, 403);
     assert.equal((await request('/login', { password: 'example' })).status, 400);
     assert.equal((await request('/change-pin', { ...owner, newPin: '1111' })).status, 401);
+    const loginPath = '/api/provider-login';
+    const attempt = { op: 'poll', id: 'missing' };
+    assert.equal((await request(loginPath, attempt)).status, 401);
     const first = await auth(owner.pin);
+    assert.match((await request(loginPath, attempt)).data.error, /expired/);
+    assert.equal((await request(loginPath, attempt, { origin: 'https://other.test' })).status, 403);
+    assert.equal((await request(loginPath + '?query=disabled', attempt)).status, 400);
+    assert.equal((await request(loginPath, { ...attempt, code: 'x'.repeat(4096) })).status, 400);
     proxy.closeAllConnections();
     proxy.close();
     await once(proxy, 'close');
@@ -171,6 +178,8 @@ test(
     await auth('9876');
     const state = await request('/api/state', {}, { 'x-meetup-user': 'spoof', 'x-meetup-key': 'fake' });
     assert.equal(state.data.settings.name, 'Guest');
+    assert.match((await request(loginPath, attempt)).data.error, /server owner/);
+    assert.equal((await request(loginPath, attempt, { 'x-meetup-profile': 'default' })).status, 401);
     assert.equal((await request('/api/state', {}, { 'x-meetup-profile': 'default' })).status, 401);
     assert.equal((await request('/api/deployPreview', {})).status, 400);
     assert.equal(

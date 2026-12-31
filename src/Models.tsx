@@ -1,3 +1,4 @@
+import { Reconnect, accountMessage, needsLogin } from './Reconnect';
 import { Avatar } from './chat-ui';
 import { people } from '../core.mjs';
 import { RefreshCw } from 'lucide-react';
@@ -99,6 +100,7 @@ const labels: Record<string, string> = people;
 const providers = Object.keys(clientNames);
 type Form = Record<string, any>;
 export function ModelSettings({
+  owner,
   form,
   V,
   settings,
@@ -109,6 +111,7 @@ export function ModelSettings({
   V: React.Dispatch<React.SetStateAction<Form>>;
   settings: Form;
   request: (name: string, args: Form) => Promise<any>;
+  owner: boolean;
   device: 'mac' | 'server';
 }) {
   const [catalog, setCatalog] = useState<Catalog>({});
@@ -221,8 +224,11 @@ export function ModelSettings({
                 : ''
             }
           >
-            {health[id] || 'Checking account...'}
+            {accountMessage(health[id] || 'Checking account...', device === 'server')}
           </p>
+          {owner && device === 'server' && needsLogin(health[id] || '') && (
+            <Reconnect provider={id} refreshed={check} />
+          )}
         </div>
       ))}
 

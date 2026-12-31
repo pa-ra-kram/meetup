@@ -27,7 +27,7 @@ function failure(id, details) {
   if (/quota|rate.?limit|usage.?limit|429/i.test(details)) return 'Provider usage limit reached. Try later.';
   if (/503|502|504|overloaded|service unavailable|socket hang up|ECONNRESET|ETIMEDOUT/i.test(details))
     return 'Provider temporarily unavailable. Retry later.';
-  if (/auth|sign in|log in|login|401|not signed/i.test(details))
+  if (/auth|sign[ -]in|log in|login|401|not signed|logged out|not logged in/i.test(details))
     return (
       'Sign in with ' +
       {
@@ -287,12 +287,12 @@ export async function run(id, prompt, settings, images, signal, update, runtime 
   }
 }
 
-export async function status() {
+export async function status(only) {
   const { promisify } = await import('node:util');
   const { execFile } = await import('node:child_process');
   const groups = await Promise.all(
-    Object.entries(bins).map(async ([id, bin]) => {
-      const args = { chatgpt: ['login', 'status'], claude: ['auth', 'status'], gemini: ['usage', '--json'] }[
+    Object.entries(bins).filter(([id]) => !only || id === only).map(async ([id, bin]) => {
+      const args = { chatgpt: ['login', 'status'], claude: ['auth', 'status', '--json'], gemini: ['usage', '--json'] }[
         id
       ];
       try {
@@ -323,7 +323,7 @@ export async function status() {
         if (/503|502|504|overloaded|service unavailable|ECONNRESET|ETIMEDOUT/i.test(details))
           return [id, 'Provider temporarily unavailable. Retry later.'];
         if (/expired|revoked/i.test(details)) return [id, 'Login expired. Reconnect on the host.'];
-        if (/auth|sign in|log in|login|401/i.test(details)) return [id, failure(id, 'login')];
+        if (/auth|sign[ -]in|log in|login|401|not signed|logged out|not logged in/i.test(details)) return [id, failure(id, 'login')];
         return [id, 'Unable to confirm sign-in. Check the CLI on the host.'];
       }
     }),

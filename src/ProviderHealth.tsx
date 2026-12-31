@@ -1,3 +1,5 @@
+import { Reconnect, accountMessage } from './Reconnect';
+import { lan } from './LanAccount';
 import React, { useState } from 'react';
 
 const clients = { chatgpt: 'ChatGPT', claude: 'Claude', gemini: 'Gemini' };
@@ -9,8 +11,10 @@ const login: Record<string, string> = {
 type Report = Record<string, { status: string; last?: number; notice?: string }>;
 export function ProviderHealth({
   check,
+  owner,
   device = 'Server',
 }: {
+  owner?: boolean;
   device?: string;
   check: () => Promise<Report>;
 }) {
@@ -18,6 +22,18 @@ export function ProviderHealth({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [help, setHelp] = useState('');
+  const remote = device === 'Server' && lan;
+  async function refresh() {
+    setBusy(true);
+    setError('');
+    try {
+      setData(await check());
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
   return (
     <section>
       <h3>{device} providers and usage</h3>
@@ -28,36 +44,26 @@ export function ProviderHealth({
             <div className="row">
               <strong>{label}</strong>
               <div className="grow" />
-              <button onClick={() => setHelp(help === id ? '' : id)}>Reconnect</button>
+              {remote ? (
+                owner && <Reconnect provider={id} refreshed={refresh} />
+              ) : (
+                <button onClick={() => setHelp(help === id ? '' : id)}>Sign-in help</button>
+              )}
             </div>
-            {entry && <p>{entry.status}</p>}
+            {entry && <p>{accountMessage(entry.status, remote)}</p>}
             {entry?.notice && <p className="warning">{entry.notice}</p>}
             {entry?.last && <small>Last reply on this host {new Date(entry.last).toLocaleString()}</small>}
-            {help === id && (
+            {!remote && help === id && (
               <p>
-                In Terminal on the host, sign in as the service user. Run <code>{login[id]}</code> and
-                complete authorization. Then check accounts again.
+                In Terminal on this Mac, run <code>{login[id]}</code> and complete authorization. Then check
+                accounts again.
               </p>
             )}
           </div>
         );
       })}
       <p>Quota is unknown unless reported by the provider. Checking accounts sends no prompts.</p>
-      <button
-        className="secondary"
-        disabled={busy}
-        onClick={async () => {
-          setBusy(true);
-          setError('');
-          try {
-            setData(await check());
-          } catch (e) {
-            setError((e as Error).message);
-          } finally {
-            setBusy(false);
-          }
-        }}
-      >
+      <button className="secondary" disabled={busy} onClick={refresh}>
         {busy ? 'Checking...' : 'Check accounts'}
       </button>
       {error && <p className="warning">{error}</p>}
