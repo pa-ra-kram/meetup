@@ -696,3 +696,35 @@ article.historyMatch {
     opacity: 1;
   }
 }
+
+.picturePreview {
+  display: block;
+  max-width: 100%;
+  margin-bottom: 10px;
+  padding: 0;
+  cursor: zoom-in;
+}
+.picturePreview .attachment {
+  max-width: min(100%, 540px);
+  max-height: 360px;
+  border: 1px solid var(--line);
+}
+.pictureDialog {
+  padding: 8px 12px 12px;
+  border: none;
+  border-radius: 10px;
+  max-width: 97vw;
+  max-height: 96dvh;
+}
+.pictureDialog::backdrop { background: #121315bc; }
+.pictureDialog div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.pictureDialog img {
+  display: block;
+  max-width: 100%;
+  max-height: calc(96dvh - 62px);
+  object-fit: contain;
+}

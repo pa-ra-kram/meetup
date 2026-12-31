@@ -1,3 +1,7 @@
+// Only an explicit command in the current message can request an image.
+export function imageCommand(text) {
+  return /^(?:@(?:chatgpt|codex|gemini|claude|all)[, ]+)*\/image(?:\s|$)/i.test(String(text || '').trim());
+}
 // Both the composer and the server use this decision. Only the current human
 // message can request a write. Never scan tool output, attachments or memory.
 function request(text) {
@@ -284,6 +288,7 @@ export function composerMode(override, saved, project) {
 
 export function workspaceMode(message, history, project, targets) {
   const automatic = message.access === 'auto';
+  if (imageCommand(message.text)) return { access:'discuss', automatic, autoApply:false };
   const text = request(message.text || '');
   let access = message.access || 'discuss';
   let proposed = false;
@@ -353,6 +358,7 @@ export function workspaceMode(message, history, project, targets) {
 // a mode. This can open a copy or propose a diff, never grant write-through.
 export function needsInterpretation(message, choice, project, targets) {
   if (
+    imageCommand(message.text) ||
     !choice.automatic ||
     !project?.root ||
     !project.workspaceKey ||

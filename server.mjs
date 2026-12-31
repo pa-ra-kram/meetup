@@ -19,7 +19,7 @@ import { chatBackups } from './chat-backups.mjs';
 import { previewRelease, prepareUpdate, activateRelease } from './releases.mjs';
 import { actions } from './actions.mjs';
 import { activeDraft, handoff, interpret, verifyEdit } from './team.mjs';
-import { workspaceMode, needsInterpretation, routingPrompt } from './intent.mjs';
+import { imageCommand, workspaceMode, needsInterpretation, routingPrompt } from './intent.mjs';
 import {
   consoleRun, inspectSource,
   applyPatch,
@@ -241,9 +241,9 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         ),
       };
     }
-    const tools = ['planner','investigator','challenge','integration','opinion'].includes(current.role)?[]:availableTools(project, mode, id, current);
+    const tools = current.imageRequest || ['planner','investigator','challenge','integration','opinion'].includes(current.role)?[]:availableTools(project, mode, id, current);
     const references=library.context(project,current);
-    const mayResume = !current.flow &&
+    const mayResume = !current.imageRequest && !current.flow &&
       (mode==='discuss' ? r.persistent : r.devSessions && !!current.sourceId && !current.role && !current.delegation && !current.quote && current.targets?.length===1) &&
       !current.blind &&
       !current.independent &&
@@ -515,6 +515,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         }
         if (ctx.resume) activity('Resumed prior client session');
         const runtime = {
+          imageRequest: current.imageRequest,
           dir: workspace?.dir,
           hasChanges: workspace ? () => workspace.changed() : undefined,
           activity,
@@ -711,6 +712,10 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
             source:m.patch?.sourceSnapshot || current.sourceId}});
         }
         Object.assign(m, { text: result.text, usage: result.usage, quota: result.quota, status: 'done' });
+        if (current.imageRequest) {
+          if (result.visual) m.files = filesFrom([result.visual]);
+          else m.warning = 'No image was attached. The provider may have returned text only.';
+        }
         m.taskSuggestion = taskSuggestion(m.text, projectOf(r));
         if (result.warning) m.warning = [m.warning, result.warning].filter(Boolean).join(' ');
         if (m.text.length < 200000) m.suggestion = m.text.match(/^Suggested memory:\s*(.+)$/im)?.[1];
@@ -936,6 +941,13 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         'Recipient changed. Check the conversation before sending.',
       );
     const project = projectOf(r);
+    const imageRequest = !b.note && imageCommand(text);
+    if (imageRequest) {
+      must(!schedule && !previousRun && !b.flow && !b.review && !b.delegation && !b.independent &&
+        (!b.mode || ['parallel','sequential'].includes(b.mode)), 'Use a direct or independent message for images.');
+      must(order.length && order.every(id=>id==='chatgpt'||id==='gemini'),
+        'Choose ChatGPT or Gemini for images. Ask Claude to review the result separately.');
+    }
     const choice = workspaceMode(b, previous, project, order);
     const { access, automatic } = choice;
     if(b.mode==='worktrees')must(order.length>1&&access==='build'&&!b.flow&&!b.blind&&!b.independent&&!b.delegation&&!r.draftId,'Parallel worktrees require multiple writers, Build and a clean draft selection.');
@@ -1001,6 +1013,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       r.messages.splice(r.messages.indexOf(last));
     }
     const past = b.blind ? [] : previous.slice();
+    if(imageRequest) user.imageRequest = true;
     user.note = !!b.note;
     user.targets = order;
     user.mode = b.mode;
@@ -1430,6 +1443,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         targets,
         mode: b.mode,
         text: (b.text || '').trim(),
+        imageRequest: !b.note && imageCommand(b.text),
         files: prepareFiles(r, b, remoteRefs),
         ...workspaceMode(b, past, projectOf(r), targets),
         delegation: b.delegation,

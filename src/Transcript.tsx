@@ -14,8 +14,10 @@ type Props = {
 };
 
 export function Transcript({ room, state, jump, working, blocked, children }: Props) {
-  return React.useMemo(() => <div className="messages">{children()}</div>,
-    [room, state, jump, working, blocked]);
+  return React.useMemo(
+    () => <div className="messages">{children()}</div>,
+    [room, state, jump, working, blocked],
+  );
 }
 
 export const Markup = React.memo(function Markup({ text }: { text: string }) {
@@ -38,3 +40,27 @@ export const Markup = React.memo(function Markup({ text }: { text: string }) {
     </Markdown>
   );
 });
+
+export function Picture({ name, src }: { name: string; src: string }) {
+  const dialog = React.useRef<HTMLDialogElement>(null);
+  return (
+    <>
+      <button
+        className="picturePreview"
+        title={'Enlarge ' + name}
+        onClick={() => dialog.current?.showModal()}
+      >
+        <img loading="lazy" className="attachment" alt={name} src={src} />
+      </button>
+      <dialog className="pictureDialog" ref={dialog} aria-label={name}>
+        <div>
+          <a href={src} download={name}>
+            Download
+          </a>
+          <button onClick={() => dialog.current?.close()}>Close</button>
+        </div>
+        <img loading="lazy" alt={name} src={src} />
+      </dialog>
+    </>
+  );
+}

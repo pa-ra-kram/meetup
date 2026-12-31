@@ -16,7 +16,7 @@ import { chatRows, checkSummary, hasDrafts, waitForRelease, safeToReload, profil
 import { Backups, SearchResults } from './History';
 import React, { useRef, useState, useEffect, useLayoutEffect } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Transcript, Markup } from './Transcript';
+import { Transcript, Markup, Picture } from './Transcript';
 import {
   Plus,
   Square,
@@ -66,7 +66,7 @@ import { ModelSettings, type Choices } from './Models';
 import { LanAccount, lan, signOut, lockScreen } from './LanAccount';
 import { ProfilePicker } from './Profiles';
 import { modelTask } from '../model-policy.mjs';
-import { composerMode, workspaceMode, needsInterpretation } from '../intent.mjs';
+import { imageCommand, composerMode, workspaceMode, needsInterpretation } from '../intent.mjs';
 import './style.css';
 import './shell.css';
 
@@ -165,6 +165,12 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     [jump, setJump] = useState<Obj>(),
     [archive, AR] = useState(false),
     [expanded, E] = useState<string[]>([]);
+  useEffect(() => {
+    const narrow = matchMedia('(max-width: 779px)');
+    const collapse = () => { if (narrow.matches) C(true); };
+    narrow.addEventListener('change', collapse);
+    return () => narrow.removeEventListener('change', collapse);
+  }, []);
   const [note, N] = useState(false);
   const [draft, D] = useState(''),
     [files, F] = useState<Obj[]>([]),
@@ -472,7 +478,8 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
   const pref = (cur as Obj).preference;
   const savedMode = pref && pref.project === project?.id && pref.workspaceKey === project?.workspaceKey
     ? pref.mode : selectedMode?.key === modeKey ? selectedMode.value : localStorage.getItem(modeKey);
-  const chosen = composerMode(access, savedMode, project);
+  const generating = !note && imageCommand(draft);
+  const chosen = generating ? 'discuss' : composerMode(access, savedMode, project);
   const preview = workspaceMode(
     { text: draft, access: chosen, independent, review, blind, quote, mode: ['auto','lead','debate','synthesis'].includes(mode) ? 'team' : mode },
     before,
@@ -497,14 +504,14 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
   const cleanMode=mode==='worktrees'&&!split?'auto':['lead','synthesis','debate'].includes(mode)?'auto':mode;
   const workflow =
     team && cleanMode === 'auto' ? 'team' : cleanMode === 'auto' || (cleanMode === 'team' && !team) ? 'parallel' : cleanMode;
-  const canLead=!note&&!blind&&!independent&&!!targets.length;
+  const canLead=!generating&&!note&&!blind&&!independent&&!!targets.length;
   const flow=canLead&&(mode==='lead'||(targets.length>1&&!routing&&preview.access!=='build'&&['debate','synthesis'].includes(mode)))?mode:undefined;
   const payload = {
     expected: targets,
     preview: { ...preview, draftId: cur.draftId, cursor: before.at(-1)?.id },
     workspaceKey: project?.workspaceKey,
     access: chosen,
-    delegation: !project?.root?.startsWith('mac:') && delegation,
+    delegation: !generating && !project?.root?.startsWith('mac:') && delegation,
     independent,
     review,
     room: active,
@@ -1057,7 +1064,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                     )}
                     {m.files?.map((f: Obj, j: number) =>
                       f.image ? (
-                        <img className="attachment" key={j} src={'data:' + f.mime + ';base64,' + f.image} />
+                        <Picture key={j} name={f.name} src={'data:' + f.mime + ';base64,' + f.image} />
                       ) : (
                         <details key={j}>
                           <summary>{f.name}</summary>
@@ -1386,6 +1393,10 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                 }}
               />
                 <ComposeMenu
+                  generate={generating ? undefined : () => {
+                    N(false); T(false); O('parallel'); setDelegation(false);
+                    D('/image ' + draft); input.current?.focus();
+                  }}
                   attach={() => upload.current?.click()}
                   files={
                     project?.root
@@ -1439,7 +1450,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                   </button>
                 )}
                 <div className="sendOptions">
-                  {project?.root && (
+                  {generating ? <small>Image only</small> : project?.root && (
                     <select
                       aria-label="Workspace mode"
                       title="Keep this choice for this chat. Auto chooses a mode per message."
@@ -1523,6 +1534,8 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
               {project?.root?.startsWith('mac:')&&!mac?.online&&<b className="macAway">Mac offline. </b>}
               {note
                 ? 'Saved as a note. No one will reply.'
+                : generating && (!targets.length || targets.includes('claude'))
+                  ? 'Tag ChatGPT or Gemini for an image.'
                 : targets.length
                   ? workflow==='worktrees'?'Assign separate files to each writer. Review the combined draft before applying.': flow ? author(targets[0])+' leads / '+(flow==='lead'?'Plan, execute, summarize':'Independent first round')+' / extra calls' : (team && workflow === 'team' ? '' : activeTarget ? 'Continuing with ' : 'Reply from ') +
                     (workflow === 'team' && team

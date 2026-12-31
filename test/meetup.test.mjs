@@ -23,11 +23,15 @@ async function fake(id, prompt, settings, images, signal, update, runtime = {}) 
     prompt,
     settings,
     runtime,
+    imageCount: images.length,
     snapshot:
       runtime.dir && fs.existsSync(join(runtime.dir, 'note.txt'))
         ? fs.readFileSync(join(runtime.dir, 'note.txt'), 'utf8')
         : undefined,
   });
+  if (runtime.imageRequest) return {
+    text: 'My visual proposal', visual: {name: id + '.png', mime: 'image/png', image: 'iVBORw0KGgo='}
+  };
   if(runtime.mode==='plan' && prompt.includes('Act as lead.'))return {text:prompt.includes('BLOCK_TEST')?'BLOCKED':'Investigate @gemini: verify scope\nInvestigate @claude: review requirements\nREADY'};
   if(runtime.mode==='build' && prompt.includes('Address only substantiated findings')){
     fs.writeFileSync(join(runtime.dir,'note.txt'),'Corrected');
@@ -2053,4 +2057,29 @@ test('browser checks require current owner workspace and approval',async()=>{
  await assert.rejects(api('browserCheck',{...b,confirm:true,key:'old'}),/Confirm/);
  await assert.rejects(api('browserCheck',{...b,confirm:true,draft:'other'}),/Draft changed/);
  await assert.rejects(api('browserCheck',{...b,confirm:true,plan:{entry:'x',site:'https://invalid.example'}}),/approved/);
+});
+
+test('explicit image generation uses fresh discussion turns and shares the pictures with the next recipient',async()=>{
+  const {send,file}=await workspaceFixture('trusted');
+  const text='/image @codex @gemini Show me a design';
+  const preview=await api('context',{text, access:'auto'});
+  assert.match(preview.prompt,/built-in image generation/);
+  const response=await send(text,{mode:'parallel',access:'build'});
+  assert.equal(response.access,'discuss');
+  assert.equal(response.autoApply,false);
+  const chat=await idle();
+  assert.deepEqual(chat.messages.slice(-2).map(m=>m.files[0].name),['chatgpt.png','gemini.png']);
+  for(const c of calls.slice(-2)){
+    assert.equal(c.runtime.dir,undefined);
+    assert.equal(c.runtime.persistent,undefined);
+    assert.equal(c.imageCount,0);
+    assert.doesNotMatch(c.prompt,/There are no enabled tools/);
+  }
+  await send('@claude Review those two images',{access:'discuss'});
+  await idle();
+  assert.equal(calls.at(-1).imageCount,2);
+  assert.ok(!calls.at(-1).runtime.imageRequest);
+  await assert.rejects(send('/image @claude Test'),/ChatGPT or Gemini/);
+  await send('A note about /image @gemini',{note:true});
+  assert.equal(fs.readFileSync(file,'utf8'),'Original');
 });

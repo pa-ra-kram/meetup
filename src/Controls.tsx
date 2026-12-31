@@ -16,6 +16,7 @@ import {
   ShieldCheck,
   MessageSquare,
   Paperclip,
+  ImagePlus,
 } from 'lucide-react';
 import { Avatar } from './chat-ui';
 
@@ -210,6 +211,7 @@ export function ChatMenu({
   );
 }
 export function ComposeMenu({
+  generate,
   attach,
   files,
   blind,
@@ -222,6 +224,7 @@ export function ComposeMenu({
   access,
   once,
 }: {
+  generate?: Action;
   attach: Action;
   files?: Action;
   blind: boolean;
@@ -241,6 +244,7 @@ export function ComposeMenu({
       trigger={<Plus />}
       active={blind || note || once}
     >
+      {generate && <button onClick={generate}><ImagePlus />Generate image</button>}
       <button onClick={attach}>
         <Paperclip />
         Attach files

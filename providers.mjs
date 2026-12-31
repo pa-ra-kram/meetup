@@ -1,3 +1,4 @@
+import { visualReply } from './visual-reply.mjs';
 import { eventNotice, geminiStatus } from './account-health.mjs';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
@@ -180,6 +181,10 @@ export async function run(id, prompt, settings, images, signal, update, runtime 
       else args.push(id === 'claude' ? '--resume' : '--conversation', resume);
     }
     if (id === 'chatgpt') args.push('-');
+    const started = Date.now();
+    const generate = runtime.imageRequest && !native && !resume && !persistent && id !== 'claude';
+    let conversation;
+    if (generate) activity?.('Generating image');
     const p = spawn(bins[id], args, { cwd: folder, env: baseEnv(), detached: true });
     const kill = () => {
       if (p.pid)
@@ -187,7 +192,7 @@ export async function run(id, prompt, settings, images, signal, update, runtime 
           process.kill(-p.pid, 'SIGKILL');
         } catch {}
     };
-    const timer = setTimeout(kill, native ? 900000 : 300000);
+    const timer = setTimeout(kill, native || generate ? 900000 : 300000);
     signal.addEventListener('abort', kill, { once: true });
     if (signal.aborted) kill();
     let session, quota;
@@ -214,6 +219,7 @@ export async function run(id, prompt, settings, images, signal, update, runtime 
               : id === 'claude'
                 ? raw.session_id
                 : raw.result?.conversation_id || raw.conversation_id;
+          if (generate && typeof key === 'string' && !conversation) conversation = key;
           if (persistent && typeof key === 'string' && /^[a-zA-Z0-9_-]{8,128}$/.test(key)) session = key;
           if (activity) for (const line of toolActivity(raw, folder)) activity(line);
           quota = eventNotice(id, raw) || quota;
@@ -230,6 +236,8 @@ export async function run(id, prompt, settings, images, signal, update, runtime 
       p.stdin.end(input + '\n');
       const code = await exit;
       if (signal.aborted) throw Error('Stopped');
+      const visual = generate && code === 0 ? visualReply(id, conversation, started) : undefined;
+      if (visual && !answer.trim()) answer = 'Generated image';
       if (code !== 0 || !answer.trim()) {
         const denied =
           id === 'gemini' &&
@@ -268,7 +276,7 @@ export async function run(id, prompt, settings, images, signal, update, runtime 
         }
         throw Error(failure(id, error || details));
       }
-      return { text: answer, usage, session, quota };
+      return { text: answer, usage, session, quota, ...(visual ? { visual } : {}) };
     } finally {
       clearTimeout(timer);
       signal.removeEventListener('abort', kill);
