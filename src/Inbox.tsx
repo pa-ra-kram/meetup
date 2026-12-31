@@ -39,7 +39,17 @@ export function Inbox({
   projects: Obj[];
   select: (id: string) => void;
 }) {
-  const active = rooms.filter((r) => r.work && !r.archived);
+  const [filter, setFilter] = useState('');
+  const query = filter.trim().toLowerCase();
+  const active = rooms.filter(
+    (r) =>
+      r.work &&
+      !r.archived &&
+      (!query ||
+        [r.title, projects.find((p) => p.id === r.project)?.title, r.work.lead].some(
+          (value) => typeof value === 'string' && value.toLowerCase().includes(query),
+        )),
+  );
   const groups: [string, Obj[]][] = [
     ['In progress', active.filter((r) => r.busy)],
     ['Needs attention', active.filter((r) => !r.busy && r.work.needs)],
@@ -47,7 +57,13 @@ export function Inbox({
   ];
   return (
     <div className="runInbox">
-      {!active.length && <p>Runs and pending approvals across your chats will appear here.</p>}
+      <label className="field">
+        Filter by chat title, project title, or lead
+        <input type="search" value={filter} onChange={(e) => setFilter(e.target.value)} />
+      </label>
+      {!active.length && (
+        <p>{query ? 'No matching chats.' : 'Runs and pending approvals across your chats will appear here.'}</p>
+      )}
       {active
         .filter((r) => r.schedule?.at)
         .map((r) => (
