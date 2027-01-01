@@ -7,7 +7,7 @@ import os from 'node:os';
 import fs from 'node:fs';
 
 test(
-  'switching chats cancels a delayed attachment before it can reach another recipient',
+  'browser keeps attachments in their chat, rejects requests and recovers a team review',
   { skip: process.env.MEETUP_BROWSER_TEST !== '1' },
   async () => {
     const tmp = fs.mkdtempSync(join(fs.realpathSync(os.tmpdir()), 'meetup-review-'));
@@ -97,6 +97,30 @@ test(
         page.once('dialog',dialog=>dialog.accept());
         await page.getByRole('button',{name:'Reject request',exact:true}).click();
         await page.getByText('Rejected memory.search').waitFor();
+
+        let signedIn = false;
+        fake = async (id, prompt, s, images, signal, update, runtime) => {
+          if (!signedIn && id === 'claude') throw Error('Sign in');
+          if (runtime.mode === 'build') fs.writeFileSync(join(runtime.dir, 'draft.txt'), 'proposal');
+          return { text: runtime.mode === 'plan' ? 'APPROVE' : 'Draft prepared' };
+        };
+        const project = await api('project', {
+          project: { title: 'Demo', root, permission: 'trusted' }, confirmFolder: root,
+        });
+        room = (await api('new', { project: project.id })).id;
+        await api('room', { title: 'Team recovery', project: project.id, rules: '' });
+        await api('send', {
+          text: '@chatgpt @claude @gemini Fix the navigation', mode: 'team',
+          workspaceKey: project.workspaceKey, access: 'build',
+        });
+        await page.getByRole('button', { name: 'Team recovery', exact: true }).click();
+        await page.locator('.retry.failedReply').first().click();
+        signedIn = true;
+        await page.locator('button[title=Send]').click();
+        await page.getByText('Reviewed / awaiting apply').waitFor();
+        assert.match(await page.locator('.development summary').innerText(), /2\/2 approved/);
+        assert.equal((await api('chat')).messages.at(-1).access, 'plan');
+        assert.equal(fs.existsSync(join(root,'draft.txt')), false);
       } finally {
         await browser.close();
       }

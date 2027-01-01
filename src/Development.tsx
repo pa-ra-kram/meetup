@@ -1,5 +1,5 @@
 import React from 'react';
-import { reviewProgress } from '../presentation.mjs';
+import { reviewProgress, reviewRecovery } from '../presentation.mjs';
 
 type Entry = Record<string, any>;
 const seconds = (ms: number) => (ms / 1000).toFixed(ms < 10000 ? 1 : 0) + 's';
@@ -17,15 +17,16 @@ export function Development({
   inspect: (id: string) => void;
   continueRun: (text: string) => void;
 }) {
-  if (!user?.run || (!user.flow && user.access!=='build' && !user.run.questions && !user.run.halt && user.run.stage!=='Interrupted')) return null;
+  const recovery = reviewRecovery(user,messages);
+  if (!user?.run || (!recovery && !user.flow && user.access!=='build' && !user.run.questions && !user.run.halt && user.run.stage!=='Interrupted')) return null;
   const run = user.run,
     turns = messages.filter((m) => m.parent === user.id);
-  const latest = turns.findLast((m) => m.patch),
+  const latest = recovery?.draft || turns.findLast((m) => m.patch),
     patch = latest?.patch;
-  const status = !run.incomplete?.length && run.finished && patch && patch.state !== 'pending' ? patch.state : run.stage;
+  const status = recovery ? recovery.stage : !run.incomplete?.length && run.finished && patch && patch.state !== 'pending' ? patch.state : run.stage;
   const failed = run.finished && ['Interrupted', 'Needs attention'].includes(run.stage);
   const check = patch?.check;
-  const reviews = reviewProgress(user, turns);
+  const reviews = recovery || reviewProgress(user, turns);
   return (
     <section className="development" aria-label="Development progress">
       <details>
@@ -37,11 +38,12 @@ export function Development({
               {patch.pushed ? 'Pushed' : 'Committed'} {patch.commit.slice(0, 8)}
             </span>
           )}
-          {patch && <span>{patch.files.length} files</span>}
+          {patch && <span>{patch.files.length} {patch.files.length===1?'file':'files'}</span>}
           {check && <span>{check.ok ? 'Checks passed' : 'Check failed'}</span>}
           {reviews && <span>{reviews.approved}/{reviews.total} approved</span>}
           {run.finished && <span>{seconds(run.finished - run.started)}</span>}
         </summary>
+        {recovery && <p>Review retry / revision {patch.revision}. {recovery.reviewers.map((m: Entry)=>m.by+' '+m.verdict).join(', ')}</p>}
         {user.routingMs != null && <p>Auto routing {seconds(user.routingMs)}</p>}
         {run.steps.map((s: Entry, i: number) => (
           <p key={i}>

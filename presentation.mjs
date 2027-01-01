@@ -88,3 +88,29 @@ export function safeToReload(unsent, sending, modal, modalRoom, active, updateRo
 export function profileOnReload(entry) {
   return entry?.meetupProfile === 'default' ? 'default' : '';
 }
+
+// A retry is a new turn. Derive its review status without rewriting the
+// original run or transferring verdicts between revisions with identical bytes.
+export function reviewRecovery(user, messages) {
+  if (!user?.retryOf || !user.run?.finished) return;
+  const attempt = messages.find(m=>m.parent===user.id && m.role==='reviewer');
+  if (!attempt?.reviewDraft) return;
+  const draft = messages.find(m=>m.id===attempt.reviewDraft && m.patch);
+  const task = draft && messages.find(m=>m.id===draft.parent && m.run);
+  if (!task || task.run.project!==user.run.project || task.workspaceKey!==user.workspaceKey) return;
+  const snapshot=draft.patch.sourceSnapshot;
+  const round=messages.slice(messages.indexOf(draft)+1,messages.indexOf(attempt)+1);
+  const reviewers=task.targets.slice(1).map(by=>{
+    const reply=round.findLast(m=>m.by===by && m.role==='reviewer' &&
+      (m.reviewDraft || m.baseDraft)===draft.id);
+    const verdict=(snapshot && reply?.snapshot===snapshot && reply.status==='done' &&
+      !reply.warning && !reply.request && reply.verdict) || 'unconfirmed';
+    return {by,verdict};
+  });
+  if (!reviewers.length) return;
+  const approved=reviewers.filter(m=>m.verdict==='APPROVE').length;
+  const stage=reviewers.some(m=>m.verdict==='unconfirmed')?'Needs attention':
+    approved!==reviewers.length?'Changes requested':
+    draft.patch.state==='pending'?'Reviewed / awaiting apply':'Reviewed / '+draft.patch.state;
+  return {stage,draft,original:task.id,reviewers,approved,total:reviewers.length};
+}

@@ -2250,11 +2250,18 @@ test('retry stays on the reviewed snapshot and cannot become an implementation',
   assert.equal(calls.at(-1).prompt.split('ORIGINAL_EVIDENCE').length,2);
   assert.equal(result.messages.at(-1).role,'reviewer');
   assert.equal(result.messages.at(-1).verdict,'APPROVE');
+  const handoff=(await api('handoff')).content;
+  assert.match(handoff,/Reviewed \/ awaiting apply/);
+  assert.match(handoff,/gemini review - APPROVE/);
+  assert.match(handoff,/claude review - APPROVE/);
+  assert.ok(handoff.includes(builder.id));
+  assert.equal((await api('state')).rooms.find(r=>r.id===room).work.stage,'Reviewed / awaiting apply');
   assert.equal(result.draftId,builder.id);
   assert.equal(fs.readFileSync(file,'utf8'),'Original');
   fs.writeFileSync(join(project.root,'extra.txt'),'changed');
   await send('@claude Review',retry);
   assert.match((await idle()).messages.at(-1).error,/Source changed/);
+  assert.match((await api('handoff')).content,/claude review - unconfirmed/);
 });
 
 test('moving a trusted project preserves required checks',async()=>{

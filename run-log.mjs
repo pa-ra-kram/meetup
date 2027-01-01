@@ -1,3 +1,4 @@
+import { reviewRecovery } from './presentation.mjs';
 // Rebuild the inbox from persisted room history, never from a global queue.
 export function workSummary(r, busy) {
   const user = r.messages.findLast((m) => m.by === 'user' && m.targets?.length);
@@ -8,14 +9,16 @@ export function workSummary(r, busy) {
   const run = user?.run;
   const turns = user ? r.messages.filter((m) => m.parent === user.id) : [];
   const patch = turns.findLast((m) => m.patch)?.patch;
+  const recovery=reviewRecovery(user,r.messages);
   const state = busy
     ? run?.stage || 'Running'
+    : recovery ? recovery.stage
     : run?.incomplete?.length ? run.stage
     : patch && patch.state !== 'pending'
       ? patch.state
       : run?.stage;
   const blocked = r.schedule?.result==='Pending review' && (awaiting.length || r.draftId);
-  const needs = patch?.gitWarning || awaiting.length || ['Paused', 'Needs attention', 'Interrupted'].includes(state);
+  const needs = patch?.gitWarning || awaiting.length || ['Paused', 'Needs attention', 'Interrupted','Changes requested'].includes(state);
   return {
     id: user?.id,
     at: user?.at,
@@ -48,10 +51,13 @@ export function evidence(r) {
         finished: m.run.finished,
         steps: m.run.steps,
         previous: m.run.previous,
+        retryOf: m.retryOf,
         outcomes: r.messages
           .filter((x) => x.parent === m.id)
           .map((x) => ({
             participant: x.by,
+            id: x.id,
+            reviewDraft: x.reviewDraft,
             base: x.checkout?.head,
             references: x.contextSources?.map((s) => s.id),
             role: x.role,
