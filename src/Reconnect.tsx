@@ -11,21 +11,18 @@ export function accountMessage(message: string, server: boolean) {
     .replace(/^Sign in with .+? in Terminal on the Meetup host\./, 'Sign-in required.')
     .replace('Login expired. Reconnect on the host.', 'Login expired.');
 }
-export const needsLogin = (s: string) =>
-  /sign[ -]in|signed out|not logged in|failed authentication|login expired|auth login|oauth session expired|reconnect on|google needs verification/i.test(
-    s,
-  );
+export { needsLogin } from '../account-health.mjs';
 type Session = { id: string; phase: string; url?: string; deviceCode?: string; expires: number };
-type Props = { provider: string; refreshed?: () => void; retry?: () => void };
+type Props = { provider: string; change?: boolean; resolved?: boolean; refreshed?: () => void; retry?: () => void };
 
-export function Reconnect({ provider, refreshed, retry }: Props) {
+export function Reconnect({ provider, refreshed, retry, resolved, change }: Props) {
   const [show, setShow] = useState(false);
   if (!lan || !Object.hasOwn(names, provider)) return null;
   return (
     <>
-      <button type="button" className="secondary reconnect" onClick={() => setShow(true)}>
-        Reconnect {names[provider]}
-      </button>
+      {!resolved && <button type="button" className="secondary reconnect" onClick={() => setShow(true)}>
+        {change ? 'Change account' : 'Reconnect ' + names[provider]}
+      </button>}
       {show &&
         createPortal(
           <Login provider={provider} refreshed={refreshed} retry={retry} close={() => setShow(false)} />,

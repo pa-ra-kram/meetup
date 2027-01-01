@@ -12,7 +12,7 @@ import { googleClient, beginGoogle, finishGoogle, readGoogle } from './google-do
 import { loadBridge, isMac } from './bridge.mjs';
 import { preflight } from './preflight.mjs';
 import { limited } from './capacity.mjs';
-import { connectionNotice } from './account-health.mjs';
+import { connectionNotice, needsLogin, resolvedLogin } from './account-health.mjs';
 import { loadAccess, allowRequest } from './access.mjs';
 import { scanServers } from './mcp-import.mjs';
 import { historyIndex } from './history.mjs';
@@ -230,6 +230,9 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     return tools;
   }
   function context(id, r, past, current, options = {}, paths) {
+    if (current.loginCheck) {
+      return { prompt: 'Reply only with "Connected." to confirm this account can respond.', history: [], references: [] };
+    }
     const project = projectOf(r);
     const mode = current.access || 'discuss';
     const base = activeDraft(r, project, current, get);
@@ -328,7 +331,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     return before;
   }
   function autoSummary(r, past, user) {
-    if (user.blind || user.independent || !user.targets.length || r.autoCompact === false) return;
+    if (user.loginCheck || user.blind || user.independent || !user.targets.length || r.autoCompact === false) return;
     const view = compactView(r, past);
     if (
       view.filter((m) => !m.pinned && m.by !== 'summary' && (!m.status || m.status === 'done')).length < 3 ||
@@ -340,6 +343,8 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
   }
   const publicState = () => ({
     google: googleStatus(),
+    accounts: get('providerHealth', {}),
+    macAccounts: get('macProviderHealth', {}),
     companion: bridge?.info(),
     rehearsal: process.env.MEETUP_REHEARSAL === '1',
     settings,
@@ -450,7 +455,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         if (ctl.signal.aborted) throw Error('Stopped');
         m.modelTask = task;
 
-        const draft = activeDraft(r, project, current, get);
+        const draft = current.loginCheck ? undefined : activeDraft(r, project, current, get);
         if (draft) {
           current.autoApply = false;
           m.baseDraft = draft.message.id;
@@ -717,6 +722,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
           if (result.visual) m.files = filesFrom([result.visual]);
           else m.warning = 'No image was attached. The provider may have returned text only.';
         }
+        if (current.loginCheck) return;
         m.taskSuggestion = taskSuggestion(m.text, projectOf(r));
         if (result.warning) m.warning = [m.warning, result.warning].filter(Boolean).join(' ');
         if (m.text.length < 200000) m.suggestion = m.text.match(/^Suggested memory:\s*(.+)$/im)?.[1];
@@ -748,7 +754,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       } catch (e) {
         m.status = ctl.signal.aborted ? 'stopped' : 'failed';
         m.error = e.message;
-        if(/sign.in|auth login|login expired/i.test(m.error)){
+        if(m.status === 'failed' && needsLogin(m.error)){
           const key=m.execution==='Mac'?'macProviderHealth':'providerHealth';
           save(key,{...get(key,{}),[m.by]:{...get(key,{})[m.by],notice:'Last request failed authentication. Reconnect on '+(m.execution==='Mac'?'the Mac.':'the server.')}});
         }
@@ -989,6 +995,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       by: 'user',
       access,
       automatic,
+      ...(choice.loginCheck ? { loginCheck: true } : {}),
       interpret,
       autoApply,
       workspaceKey: project?.workspaceKey,
@@ -1078,7 +1085,9 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       const report = device ? await mac(projectOf(r),'accountStatus',{}) : await status();
       const usage = get(device?'macProviderHealth':'providerHealth', {});
       return Object.fromEntries(Object.entries(report).map(([id, value]) => [id, {
-        status: value, last: usage[id]?.last, notice: usage[id]?.notice,
+        status: value.startsWith('Claude login saved.') && usage[id]?.last > (usage[id]?.connected || 0)
+          ? 'Claude login saved.' : value,
+        last: usage[id]?.last, notice: usage[id]?.notice,
       }]));
     }
     if (action === 'models') return b.device==='mac' && isMac(projectOf(r)?.root)
@@ -1272,7 +1281,9 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
             (projectOf(r)?.memory || '') +
             JSON.stringify(projectOf(r)?.tasks || []),
         );
-      return { ...r, estimated: Math.ceil(size / 4), busy: jobs.has(r.id) };
+      const server = get('providerHealth', {}), macHealth = get('macProviderHealth', {});
+      const messages = r.messages.map(m => resolvedLogin(m, server, macHealth) ? { ...m, reconnected: true } : m);
+      return { ...r, messages, estimated: Math.ceil(size / 4), busy: jobs.has(r.id) };
     }
     if (action === 'room') {
       must(!jobs.has(r.id), 'Wait until all participants finish.');
@@ -1614,11 +1625,11 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     api,
     clearSignInWarning(id) {
       const history = get('providerHealth', {});
-      if (history[id]?.notice?.startsWith('Last request failed authentication.')) {
-        delete history[id].notice;
-        save('providerHealth', history);
-        notify();
-      }
+      const entry = history[id] ??= {};
+      entry.connected = now();
+      if (entry.notice?.startsWith('Last request failed authentication.')) delete entry.notice;
+      save('providerHealth', history);
+      notify();
     },
     settings,
     watchers,

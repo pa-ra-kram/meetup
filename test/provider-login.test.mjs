@@ -102,3 +102,15 @@ test('device login requires no pasted code and failed verification never counts 
   assert.equal(send('poll').phase, 'unverified');
   assert.equal(send('poll').deviceCode, undefined);
 });
+
+test('auth recovery follows the device, provider and time of failure', async () => {
+  const { resolvedLogin } = await import('../account-health.mjs');
+  const m = { by: 'claude', error: 'Sign-in required.', status: 'failed', finishedAt: 50 };
+  const server = { claude: { connected: 60 } };
+  assert.ok(resolvedLogin(m, server, {}));
+  assert.ok(!resolvedLogin({ ...m, execution: 'Mac' }, server, {}));
+  assert.ok(!resolvedLogin({ ...m, by: 'gemini' }, server, {}));
+  assert.ok(!resolvedLogin({ ...m, error: 'Quota exceeded' }, server, {}));
+  assert.ok(!resolvedLogin({ ...m, finishedAt: 61 }, server, {}));
+  assert.ok(resolvedLogin({ ...m, execution: 'Mac' }, {}, { claude: { last: 80 } }));
+});

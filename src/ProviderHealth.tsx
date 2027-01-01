@@ -1,4 +1,4 @@
-import { Reconnect, accountMessage } from './Reconnect';
+import { Reconnect, accountMessage, needsLogin } from './Reconnect';
 import { lan } from './LanAccount';
 import React, { useState } from 'react';
 
@@ -11,9 +11,11 @@ const login: Record<string, string> = {
 type Report = Record<string, { status: string; last?: number; notice?: string }>;
 export function ProviderHealth({
   check,
+  recent,
   owner,
   device = 'Server',
 }: {
+  recent?: Record<string, { last?: number; notice?: string; connected?: number }>;
   owner?: boolean;
   device?: string;
   check: () => Promise<Report>;
@@ -39,20 +41,23 @@ export function ProviderHealth({
       <h3>{device} providers and usage</h3>
       {Object.entries(clients).map(([id, label]) => {
         const entry = data?.[id];
+        const history = recent?.[id] ?? entry;
+        const change = !!(history?.last || recent?.[id]?.connected) &&
+          !needsLogin(history?.notice || '') && !needsLogin(entry?.status || '');
         return (
           <div key={id} className="model">
             <div className="row">
               <strong>{label}</strong>
               <div className="grow" />
               {remote ? (
-                owner && <Reconnect provider={id} refreshed={refresh} />
+                owner && <Reconnect change={change} provider={id} refreshed={refresh} />
               ) : (
                 <button onClick={() => setHelp(help === id ? '' : id)}>Sign-in help</button>
               )}
             </div>
             {entry && <p>{accountMessage(entry.status, remote)}</p>}
-            {entry?.notice && <p className="warning">{entry.notice}</p>}
-            {entry?.last && <small>Last reply on this host {new Date(entry.last).toLocaleString()}</small>}
+            {history?.notice && <p className="warning">{history.notice}</p>}
+            {history?.last && <small>Last reply on this host {new Date(history.last).toLocaleString()}</small>}
             {!remote && help === id && (
               <p>
                 In Terminal on this Mac, run <code>{login[id]}</code> and complete authorization. Then check

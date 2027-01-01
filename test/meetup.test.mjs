@@ -70,6 +70,7 @@ async function fake(id, prompt, settings, images, signal, update, runtime = {}) 
   if (prompt.endsWith('PLAN_LOOKUP"}'))
     return { text: '```meetup\n{"tool":"lookup.echo","args":{}}\n```' };
   if (prompt.endsWith('WRITE"}')) return { text: fixture };
+  if (prompt.endsWith('AUTH_ERROR"}')) throw Error('Sign in with claude auth login in Terminal on the Meetup host.');
   if (prompt.endsWith('FAIL"}')) throw Error('Unavailable');
   if (prompt.endsWith('SUGGEST"}'))
     return { text: 'Suggested task: {"id":"T1","status":"Review","detail":"Check the diff"}' };
@@ -2082,4 +2083,44 @@ test('explicit image generation uses fresh discussion turns and shares the pictu
   await assert.rejects(send('/image @claude Test'),/ChatGPT or Gemini/);
   await send('A note about /image @gemini',{note:true});
   assert.equal(fs.readFileSync(file,'utf8'),'Original');
+});
+
+test('login checks skip project context and resolve previous failures across rooms and restarts', async () => {
+  const { project, send } = await workspaceFixture('review');
+  await send('@claude AUTH_ERROR', { access: 'discuss' });
+  const failedRoom = room;
+  const failed = (await idle()).messages.at(-1);
+  assert.equal(failed.status, 'failed');
+  assert.ok(!failed.reconnected);
+  room = (await api('new', { project: project.id })).id;
+  await send('@gemini hello');
+  await idle();
+  assert.ok(!(await api('chat', { room: failedRoom })).messages.at(-1).reconnected);
+  const text = '@claude Test your login.';
+  const preview = await api('context', { text, access: 'auto' });
+  assert.equal(preview.access, 'discuss');
+  assert.equal(preview.routing, undefined);
+  assert.equal(preview.resumed, false);
+  const before = calls.length;
+  await send(text);
+  const check = (await idle()).messages.at(-1);
+  assert.equal(calls.length, before + 1);
+  assert.equal(check.modelTask, 'routine');
+  assert.equal(calls.at(-1).prompt, preview.prompt);
+  assert.match(preview.prompt, /^Reply only with "Connected\."[^\n]+$/);
+  assert.equal(calls.at(-1).runtime.dir, undefined);
+  assert.equal(calls.at(-1).runtime.persistent, undefined);
+  assert.equal(calls.at(-1).imageCount, 0);
+  await shutdown();
+  await launch();
+  const resolved = (await api('chat', { room: failedRoom })).messages.at(-1);
+  assert.equal(resolved.reconnected, true);
+  assert.equal(resolved.error, failed.error);
+  assert.equal(resolved.status, 'failed');
+  await send('@claude AUTH_ERROR', { access: 'discuss' });
+  assert.ok(!(await idle()).messages.at(-1).reconnected);
+  for (const other of ['@claude Test your login page', '@claude Test your login. Review the code too.']) {
+    assert.equal((await api('context', { text: other, access: 'auto' })).access, 'plan');
+  }
+  assert.equal((await api('context', { text, access: 'plan' })).access, 'plan');
 });

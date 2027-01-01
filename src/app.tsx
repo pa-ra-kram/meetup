@@ -100,7 +100,7 @@ type Room = {
   draftId?: string;
   decisions?: Obj[];
 };
-type State = { google?: GoogleStatus; companion?: Companion; rehearsal?: boolean; installRoot?: string; settings: Obj; projects: Obj[]; rooms: Room[]; connections: Obj[] };
+type State = { accounts?: Obj; macAccounts?: Obj; google?: GoogleStatus; companion?: Companion; rehearsal?: boolean; installRoot?: string; settings: Obj; projects: Obj[]; rooms: Room[]; connections: Obj[] };
 function ProposalVersion({ patch }: { patch: Obj }) {
   if (!patch.proposalId) return null;
   return (
@@ -483,7 +483,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
   const generating = !note && imageCommand(draft);
   const chosen = generating ? 'discuss' : composerMode(access, savedMode, project);
   const preview = workspaceMode(
-    { text: draft, access: chosen, independent, review, blind, quote, mode: ['auto','lead','debate','synthesis'].includes(mode) ? 'team' : mode },
+    { text: draft, access: chosen, independent, review, blind, quote, files, flow: mode === 'lead' ? 'lead' : undefined, mode: ['auto','lead','debate','synthesis'].includes(mode) ? 'team' : mode },
     before,
     project,
     targets,
@@ -1221,13 +1221,14 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                         <Square /> Stop
                       </button>
                     )}
-                    {m.error && <div className="warning">{accountMessage(m.error, m.execution !== 'Mac')}</div>}
+                    {m.reconnected && <small>Reconnected. This request did not finish.</small>}
+                    {m.error && !m.reconnected && <div className="warning">{accountMessage(m.error, m.execution !== 'Mac')}</div>}
                     {m.error && needsLogin(m.error) && profileId === 'default' && !state.rehearsal && m.execution !== 'Mac' && (
-                      <Reconnect provider={m.by} retry={!cur.busy && m.parent ? () => retryMessage(m) : undefined} />
+                      <Reconnect provider={m.by} resolved={m.reconnected} retry={!cur.busy && m.parent ? () => retryMessage(m) : undefined} />
                     )}
                     {m.error && labels[m.by] && m.parent && !cur.busy && (
                       <button className="retry failedReply" onClick={() => retryMessage(m)}>
-                        <RefreshCw /> Retry in composer
+                        <RefreshCw /> {m.reconnected ? 'Retry original request' : 'Retry in composer'}
                       </button>
                     )}
                   </div>
@@ -2316,8 +2317,8 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                       const result = await api('connectGoogle');
                       editField('urlToOpen', result.url);
                     })} />}
-                  {!state.rehearsal && <ProviderHealth owner={profileId==='default'} check={()=>api('providerHealth')}/>}
-                {!state.rehearsal && project?.root?.startsWith('mac:') && <ProviderHealth device="Mac" check={()=>action('providerHealth',{device:'mac'})}/>}
+                  {!state.rehearsal && <ProviderHealth recent={state.accounts} owner={profileId==='default'} check={()=>api('providerHealth')}/>}
+                {!state.rehearsal && project?.root?.startsWith('mac:') && <ProviderHealth recent={state.macAccounts} device="Mac" check={()=>action('providerHealth',{device:'mac'})}/>}
                   <p>
                     Add a trusted MCP server. On a server installation the endpoint must also be approved on the host. Select it inside a project to expose its tools. Settings and tokens are stored unencrypted on the Meetup host.
                   </p>

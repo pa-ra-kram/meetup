@@ -45,3 +45,15 @@ export function connectionNotice(c, origin, now = Date.now()) {
     return c.tokens?.refresh_token ? 'Refresh due on next use' : 'Sign-in expired. Reconnect.';
   return '';
 }
+
+// A failed request stays in the transcript. Its sign-in action is only useful
+// until this provider on this device has reconnected or answered again.
+export function needsLogin(message) {
+  return /sign[ -]in|signed out|logged out|not logged in|failed authentication|login expired|auth login|oauth session expired|reconnect on|google needs verification/i.test(message);
+}
+
+export function resolvedLogin(message, server, mac) {
+  if (message.status !== 'failed' || !message.error || !needsLogin(message.error)) return false;
+  const health = (message.execution === 'Mac' ? mac : server)[message.by];
+  return Math.max(health?.last || 0, health?.connected || 0) > (message.finishedAt || message.at);
+}

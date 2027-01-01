@@ -289,6 +289,11 @@ export function composerMode(override, saved, project) {
 export function workspaceMode(message, history, project, targets) {
   const automatic = message.access === 'auto';
   if (imageCommand(message.text)) return { access:'discuss', automatic, autoApply:false };
+  // A direct connectivity check needs no project, history, tools or routing call.
+  if ((automatic || message.access === 'discuss') && targets.length === 1 &&
+      !message.review && !message.independent && !message.files?.length && !message.quote && !message.flow &&
+      /^(?:@(?:chatgpt|codex|gemini|claude)[, ]+)?(?:please )?(?:(?:test|check|verify) your (?:login|sign[ -]?in|connection)|are you (?:logged in|signed in|connected))[.?!]*$/i.test((message.text || '').trim()))
+    return { access: 'discuss', automatic, autoApply: false, loginCheck: true };
   const text = request(message.text || '');
   let access = message.access || 'discuss';
   let proposed = false;
@@ -359,6 +364,7 @@ export function workspaceMode(message, history, project, targets) {
 export function needsInterpretation(message, choice, project, targets) {
   if (
     imageCommand(message.text) ||
+    choice.loginCheck ||
     !choice.automatic ||
     !project?.root ||
     !project.workspaceKey ||
