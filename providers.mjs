@@ -197,7 +197,7 @@ export async function run(id, prompt, settings, images, signal, update, runtime 
     if (signal.aborted) kill();
     let session, quota;
     let answer = '',
-      error = '',
+      terminalFailure = false, error = '',
       details = '',
       usage;
     try {
@@ -225,6 +225,8 @@ export async function run(id, prompt, settings, images, signal, update, runtime 
           quota = eventNotice(id, raw) || quota;
           const event = decode(id, raw);
           if (event.error) error = String(event.error);
+        if (raw.type === 'turn.failed' || (id==='claude' && raw.type==='result' && raw.is_error) ||
+          (id==='gemini' && raw.event==='result' && raw.result?.status==='ERROR')) terminalFailure=true;
           if (event.usage) usage = event.usage;
           const s = event.delta ? answer + event.delta : event.text;
           if (typeof s === 'string' && s && s !== answer) {
@@ -238,7 +240,7 @@ export async function run(id, prompt, settings, images, signal, update, runtime 
       if (signal.aborted) throw Error('Stopped');
       const visual = generate && code === 0 ? visualReply(id, conversation, started) : undefined;
       if (visual && !answer.trim()) answer = 'Generated image';
-      if (code !== 0 || !answer.trim()) {
+      if (terminalFailure || code !== 0 || !answer.trim()) {
         const denied =
           id === 'gemini' &&
           native &&

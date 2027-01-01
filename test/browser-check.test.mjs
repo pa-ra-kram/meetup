@@ -39,6 +39,14 @@ test(
       assert.ok(result.ok, result.text);
       assert.ok(result.screenshot?.length > 200);
       assert.equal(fs.readFileSync(join(root, 'index.html'), 'utf8'), old);
+      fs.writeFileSync(join(root,'empty.html'),'<div id="root"></div><script src="/missing.js"></script>');
+      const blank=await runBrowser({root},null,{entry:'empty.html'},signal);
+      assert.equal(blank.ok,false);
+      assert.match(blank.text,/Missing script/);
+      assert.match(blank.text,/did not render/);
+      const unverified=await runBrowser({root},null,{entry:'index.html'},signal);
+      assert.equal(unverified.ok,false);
+      assert.match(unverified.text,/assertion/);
       const failed = await runBrowser({ root }, null, { ...plan, steps: 'visible #missing' }, signal);
       assert.equal(failed.ok, false);
     } finally {

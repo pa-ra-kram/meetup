@@ -29,6 +29,7 @@ async function fake(id, prompt, settings, images, signal, update, runtime = {}) 
         ? fs.readFileSync(join(runtime.dir, 'note.txt'), 'utf8')
         : undefined,
   });
+  if (runtime.mode==='plan' && prompt.endsWith('RETRY_REVIEW"}')) throw Error('Sign in');
   if (runtime.imageRequest) return {
     text: 'My visual proposal', visual: {name: id + '.png', mime: 'image/png', image: 'iVBORw0KGgo='}
   };
@@ -2226,4 +2227,41 @@ test('pausing or revising during Auto routing re-evaluates the request without a
     assert.equal(fs.readFileSync(file, 'utf8'), 'Original');
     assert.equal(chat.messages.at(-1).patch.state, 'pending');
   }
+});
+
+test('retry stays on the reviewed snapshot and cannot become an implementation', async () => {
+  const {send,project,file}=await workspaceFixture('trusted');
+  await send('@chatgpt @claude Fix RETRY_REVIEW',{mode:'team'});
+  const c=await idle();
+  const [,builder,reviewer]=c.messages;
+  assert.equal(reviewer.status,'failed');
+  const retry={retryOf:reviewer.id,access:'plan',review:builder.id,mode:'parallel'};
+  await assert.rejects(send('@claude Implement',{...retry,access:'build'}),/assignment/);
+  await send('@claude Review',retry);
+  const result=await idle();
+  assert.equal(result.messages.at(-1).role,'reviewer');
+  assert.equal(result.messages.at(-1).verdict,'APPROVE');
+  assert.equal(result.draftId,builder.id);
+  assert.equal(fs.readFileSync(file,'utf8'),'Original');
+  fs.writeFileSync(join(project.root,'extra.txt'),'changed');
+  await send('@claude Review',retry);
+  assert.match((await idle()).messages.at(-1).error,/Source changed/);
+});
+
+test('moving a trusted project preserves required checks',async()=>{
+  const {project}=await workspaceFixture('trusted');
+  const root=fs.mkdtempSync(join(tmp,'move-'));
+  const saved=await api('project',{project:{...project,root,autoCheck:true},confirmFolder:root});
+  assert.equal(saved.autoCheck,true);
+  assert.notEqual(saved.workspaceKey,project.workspaceKey);
+});
+
+test('checks cannot package mutated inputs',hostChecks,async()=>{
+  const {project}=await workspaceFixture('trusted');
+  fs.writeFileSync(join(project.root,'package.json'),JSON.stringify({scripts:{test:'node mutate.js',build:'node --version'}}));
+  fs.writeFileSync(join(project.root,'mutate.js'),"require('fs').writeFileSync('note.txt','unexpected')");
+  const out=await api('check',{command:'verify'});
+  assert.equal(out.ok,false);
+  assert.match(out.text,/Source changed/);
+  assert.equal(out.runs.length,1);
 });

@@ -155,6 +155,9 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     [delegation, setDelegation] = useState(false);
   const [independent, setIndependent] = useState(''),
     [review, setReview] = useState('');
+  const [retryOf, setRetryOf] = useState('');
+  const fileEpoch=useRef(0), reading=useRef(0);
+  const [uploading,setUploading]=useState(false);
   const [once, setOnce] = useState<Choices>();
   const [state, S] = useState<State>(),
     [room, R] = useState<Room>(),
@@ -292,6 +295,10 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     L(type);
   }
   function reset() {
+    fileEpoch.current++;
+    reading.current=0;
+    setUploading(false);
+    setRetryOf('');
     setAccess('');
     O('auto');
     setDelegation(false);
@@ -307,7 +314,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     H(false);
   }
   const drafts = useRef<Record<string, Obj>>({});
-  const unsent = hasDrafts(active, { draft, files, edit, quote, review, independent, once }, drafts.current);
+  const unsent = uploading || hasDrafts(active, { draft, files, edit, quote, review, independent, once }, drafts.current);
   const reloadSafe = useRef(false);
   const updateRoom = useRef('');
   useLayoutEffect(() => {
@@ -328,7 +335,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
         note,
         once,
         independent,
-        review,
+        review, retryOf,
         access,
       };
       const old = drafts.current[id];
@@ -345,6 +352,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
         setOnce(old.once);
         setIndependent(old.independent || '');
         setReview(old.review || '');
+        setRetryOf(old.retryOf || '');
       }
       A(id);
       localStorage.setItem(chatKey, id);
@@ -479,7 +487,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
   const savedMode = pref && pref.project === project?.id && pref.workspaceKey === project?.workspaceKey
     ? pref.mode : selectedMode?.key === modeKey ? selectedMode.value : localStorage.getItem(modeKey);
   const generating = !note && imageCommand(draft);
-  const chosen = generating ? 'discuss' : composerMode(access, savedMode, project);
+  const chosen = generating || (retryOf && !project?.root) ? 'discuss' : composerMode(access, savedMode, project);
   const preview = workspaceMode(
     { text: draft, access: chosen, independent, review, blind, quote, files, flow: mode === 'lead' ? 'lead' : undefined, mode: ['auto','lead','debate','synthesis'].includes(mode) ? 'team' : mode },
     before,
@@ -492,7 +500,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     project,
     targets,
   );
-  if (cur.draftId && !blind) preview.autoApply = false;
+  if (retryOf || (cur.draftId && !blind)) preview.autoApply = false;
   const recipient = targets[0];
   const modelLabel = (once?.models?.[recipient] ?? settings.models[recipient]) ||
     ((once?.effort?.[recipient] ?? settings.effort[recipient])
@@ -513,7 +521,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     access: chosen,
     delegation: !generating && !project?.root?.startsWith('mac:') && delegation,
     independent,
-    review,
+    review, retryOf,
     room: active,
     text: draft,
     files,
@@ -526,7 +534,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     once,
   };
   async function send(extra?: Obj) {
-    if (cur.busy || sending || cur.id !== active) return;
+    if (reading.current || cur.busy || sending || cur.id !== active) return;
     if (!extra && native && !project?.workspaceKey) {
       open('Native workspace', {});
       return;
@@ -550,12 +558,19 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     }
   }
   function addFiles(list: File[]) {
-    Promise.all(list.map(async (f) => readAttachment(f)))
-      .then((a) => {
-        if (files.length + a.length > 6) throw Error('Attach up to six files.');
-        F([...files, ...a]);
-      })
-      .catch(fail);
+    if (sending || !list.length) return;
+    if (files.length + reading.current + list.length > 6) return fail(Error('Attach up to six files.'));
+    const ticket=fileEpoch.current;
+    reading.current+=list.length;
+    setUploading(true);
+    Promise.all(list.map(async f=>readAttachment(f))).then(a=>{
+      if (ticket===fileEpoch.current) F(prev=>[...prev,...a]);
+    }).catch(e=>{if(ticket===fileEpoch.current)fail(e)}).finally(()=>{
+      if(ticket===fileEpoch.current) {
+        reading.current-=list.length;
+        setUploading(!!reading.current);
+      }
+    });
   }
   const copy = (s: string) =>
     navigator.clipboard
@@ -648,13 +663,22 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
   function retryMessage(m: Obj) {
     const original = visible.find(x => x.id === m.parent);
     if (!original) return;
+    const proposal=m.reviewDraft||m.baseDraft;
+    if(m.role==='reviewer' && (!proposal||cur.draftId!==proposal))
+      return toast('Select the original draft in Changes or request a fresh review.');
     if(feedbackBlocked && !window.confirm("Replace the current draft with this retry?")) return;
     close();
     reset();
-    setAccess(original.automatic ? 'auto' : original.access || 'auto');
-    D('@' + m.by + ' ' + original.text.replace(/@(chatgpt|codex|gemini|claude|all)\b/gi, '').trim());
+    setRetryOf(m.id);
+    setAccess(m.role==='reviewer'?'plan':m.access || original.access || 'discuss');
+    if (m.role==='reviewer') setReview(proposal);
+    if (original.independent) setIndependent(original.independent);
+    const model=m.model==='CLI default'?'':m.model;
+    if(model || m.effort) setOnce({models:{[m.by]:model||''},effort:{[m.by]:m.effort||''}});
+    D('@' + m.by + ' ' + (m.role==='reviewer'?'Review the attached proposal and checks. Do not edit.':
+      m.assignment || original.text.replace(/@(chatgpt|codex|gemini|claude|all)\b/gi, '').trim()));
     F((original.files || []).filter((file: Obj) => !file.ref));
-    H(!!original.blind);
+    H(m.role!=='reviewer' && !!original.blind);
     input.current?.focus();
   }
   function editLastMessage(m: Obj) {
@@ -1276,7 +1300,8 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
               addFiles(Array.from(e.dataTransfer.files));
             }}
           >
-            {shared && !blind && !independent && (
+            {uploading && <small role="status">Reading attachments. Switching chats cancels the upload.</small>}
+              {shared && !blind && !independent && (
               <div className="quote">
                 <FileText />
                 Shared draft by {author(shared.by)} / {shared.patch.files.length} files
@@ -1305,7 +1330,9 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                 ))}
               </div>
             )}
-            {(independent || review) && (
+            {retryOf && <div className="quote">Retrying {visible.find(m=>m.id===retryOf)?.role || 'reply'} / No automatic edits
+                <button onClick={reset}>Cancel retry</button></div>}
+              {(independent || review) && (
               <div className="quote">
                 {independent
                   ? 'Independent reply using history before the question'
@@ -1518,7 +1545,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                     <button
                       title="Send"
                       className="send"
-                      disabled={state.rehearsal || sending || (!draft.trim() && !files.length)}
+                      disabled={state.rehearsal || uploading || sending || (!draft.trim() && !files.length)}
                       onClick={() => send()}
                     >
                       <ArrowUp />

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { join, extname } from 'node:path';
 import { homedir } from 'node:os';
 import { pathToFileURL } from 'node:url';
-import { proposedFiles, readTree, snapshotId } from './workspace.mjs';
+import { proposedFiles, readTree, snapshotId, runCheck } from './workspace.mjs';
 
 const home = join(homedir(), 'Library/Application Support/Meetup Browser');
 const install = join(home, '1.66.1');
@@ -51,11 +51,56 @@ export function journey(value, allowed = []) {
     )
   )
     throw Error('Use up to 16 lines of click, fill, visible or expect steps.');
-  return { entry, site, steps: actions.join('\n'), mobile: mobile === true };
+  if (value.compiled && site) throw Error('Build previews require a local project.');
+  return {
+    entry,
+    site,
+    steps: actions.join('\n'),
+    mobile: mobile === true,
+    ...(value.compiled === true ? { compiled: true } : {}),
+  };
 }
+function buildAssets(dir) {
+  const assets = new Map();
+  let bytes = 0,
+    count = 0;
+  function walk(rel) {
+    if (!fs.lstatSync(join(dir, rel)).isDirectory()) throw Error('Expected a dist folder.');
+    for (const item of fs.readdirSync(join(dir, rel), { withFileTypes: true })) {
+      if (++count > 2500) throw Error('Too many preview assets.');
+      const path = join(rel, item.name);
+      if (item.name.startsWith('.') || item.isSymbolicLink()) continue;
+      if (item.isDirectory()) walk(path);
+      if (!item.isFile() || !/\.(html?|m?js|css|svg|json)$/i.test(path)) continue;
+      const file = join(dir, path),
+        stat = fs.lstatSync(file);
+      if (stat.nlink !== 1 || (bytes += stat.size) > 20000000) throw Error('Unsupported preview asset.');
+      assets.set(path, fs.readFileSync(file, 'utf8'));
+    }
+  }
+  walk('');
+  return assets;
+}
+
 export async function runBrowser(project, batch, value, signal, service) {
   const plan = journey(value, sites(service));
-  const files = plan.site ? null : proposedFiles(readTree(project.root), batch || { changes: [] });
+  let files = plan.site ? null : proposedFiles(readTree(project.root), batch || { changes: [] });
+  const source = files && snapshotId(files);
+  if (plan.compiled) {
+    const check = await runCheck(
+      project,
+      null,
+      'build',
+      signal,
+      false,
+      (dist) => {
+        files = buildAssets(dist);
+      },
+      files,
+    );
+    if (!check.ok || check.snapshot !== source)
+      throw Error('Preview build failed or source changed. See Run checks for diagnostics.');
+  }
   if (files && !files.has(plan.entry)) throw Error('The page is unavailable in this snapshot.');
   const origin = plan.site || virtual;
   const url = new URL(plan.entry === 'index.html' && plan.site ? '/' : '/' + plan.entry, origin);
@@ -104,6 +149,14 @@ export async function runBrowser(project, batch, value, signal, service) {
     page.on('dialog', (d) => void d.dismiss().catch(() => {}));
     page.on('pageerror', (e) => {
       if (errors.length < 4) errors.push(e.message.slice(0, 200));
+    });
+    const essential = (req) => ['script', 'stylesheet'].includes(req.resourceType());
+    page.on('requestfailed', (req) => {
+      if (essential(req) && errors.length < 6) errors.push('Failed to load ' + req.resourceType());
+    });
+    page.on('response', (res) => {
+      if (essential(res.request()) && !res.ok() && errors.length < 6)
+        errors.push('Missing ' + res.request().resourceType() + ' / ' + res.status());
     });
     await context.route('**/*', async (route) => {
       try {
@@ -178,6 +231,19 @@ export async function runBrowser(project, batch, value, signal, service) {
     lines.push('Title - ' + (await page.title()).slice(0, 140));
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1);
     if (overflow) errors.push('Horizontal overflow');
+    const rendered = await page.evaluate(() => {
+      const root = document.querySelector('#root, #app, #__next') || document.body;
+      return (
+        !!root &&
+        (!!root.innerText.trim() ||
+          [...root.querySelectorAll('input,button,img,svg,canvas,video')].some(
+            (el) => el.getClientRects().length,
+          ))
+      );
+    });
+    if (!rendered) errors.push('Page did not render visible content.');
+    if (!plan.steps.split('\n').some((step) => /^(expect|visible) /.test(step)))
+      errors.push('Unverified. Add an expect or visible assertion.');
     ok = true;
   } catch (e) {
     signal.throwIfAborted();
@@ -204,7 +270,8 @@ export async function runBrowser(project, batch, value, signal, service) {
     ok: ok && !errors.length && !deadline.aborted,
     entry: plan.entry,
     site: plan.site,
-    snapshot: files ? snapshotId(files) : undefined,
+    snapshot: source || undefined,
+    compiled: plan.compiled,
     text: [...lines, ...errors, blocked + ' blocked requests'].join('\n'),
     screenshot,
   };

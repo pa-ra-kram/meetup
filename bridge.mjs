@@ -104,7 +104,7 @@ export function createBridge(digest, changed = () => {}, revoke = () => {}) {
       const abort = () => finish(Error('Stopped'));
       const timer = setTimeout(
         () => finish(Error('Mac timed out. Check the checkout before retrying.')),
-        op === 'verifyDraft' ? 1400000 : op === 'turn' ? 960000 : ['check','console'].includes(op) ? 420000 : 60000,
+        op === 'verifyDraft' ? 1400000 : op === 'turn' ? 960000 : ['check','console','browserCheck'].includes(op) ? 420000 : 60000,
       ).unref();
       function finish(error, value) {
         const sent = jobs.get(id)?.sent;

@@ -42,7 +42,7 @@ import { data, run, status, selectedModel } from './providers.mjs';
 import { modelList, providerModels } from './models.mjs';
 import { modelDecision, modelTask, taskChoices } from './model-policy.mjs';
 import {
-  defaults,
+  defaults, ids,
   route,
   compactView,
   summarySource,
@@ -426,6 +426,15 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     const team = mode === 'team' && user.access === 'build' && replies.length > 1;
     async function speak(m, prior, role, revisionOf) {
       const current = { ...user, role };
+      if (user.retryOf) {
+        const priorAssignment=r.messages.find(x=>x.id===user.retryOf);
+        Object.assign(m,{retryOf:user.retryOf,reviewDraft:priorAssignment.reviewDraft||priorAssignment.baseDraft,
+          assignment:priorAssignment.assignment,outcome:priorAssignment.outcome});
+        current.role=priorAssignment.role;
+        current.assignment=m.assignment;
+        current.outcome=m.outcome;
+        current.reviewFocus=priorAssignment.reviewFocus;
+      }
       if(['planner','investigator','challenge','opinion','integration'].includes(role)){
         Object.assign(current,{access:role==='integration'||user.access==='discuss'?'discuss':'plan',
           autoApply:false,delegation:false,assignment:m.assignment,outcome:m.outcome});
@@ -449,9 +458,10 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         persist(r);
         m.startedAt=now();
         m.access = current.access;
-        m.role = role;
+        m.role = current.role;
+        if (role === 'reviewer') m.reviewDraft=reviewAuthor.id;
         if (current.reviewFocus) m.reviewFocus = current.reviewFocus;
-        const task = modelTask(current.access, current.text, role);
+        const task = modelTask(current.access, current.text, current.role);
 
         if (ctl.signal.aborted) throw Error('Stopped');
         m.modelTask = task;
@@ -479,6 +489,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
             current.sourceId = snapshotId(workspace.initial);
             current.checkout=checkout(project.root);
           }
+          if (user.retrySnapshot) current.reviewSnapshot=m.snapshot=current.sourceId;
           if (frozen) {
             current.reviewSnapshot = m.snapshot = current.sourceId;
             if (reviewAuthor.patch.check && reviewAuthor.patch.check.snapshot !== m.snapshot)
@@ -488,12 +499,15 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
             );
           }
         }
+        if (user.retrySnapshot && user.retrySnapshot !== current.sourceId)
+            throw Error('Source changed since the original assignment. Start a fresh review.');
         if (revisionOf && (current.sourceId!==revisionOf.patch.sourceSnapshot || !draft))
           throw Error('Workspace changed since review. Inspect the saved draft.');
         const { choices, reason } = await modelDecision(m.by, task, defaultsForTurn,
           m.execution==='Mac' ? async()=>workspace.catalog || [] : discover);
         ctl.signal.throwIfAborted();
         m.modelReason=reason;
+        if (current.sourceId) m.inputSnapshot=current.sourceId;
         const ctx = context(m.by, r, prior, current, choices, workspace?.paths);
         // A cancelled or failed turn can leave a partial transcript in the CLI.
         if (ctx.resume) {
@@ -724,10 +738,12 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
           else m.warning = 'No image was attached. The provider may have returned text only.';
         }
         if (current.loginCheck) return;
+        if(user.retrySnapshot && !result.warning && !m.warning)
+          m.verdict=/^(APPROVE|CHANGES_REQUIRED)$/.exec(m.text.trim().split('\n').at(-1).trim())?.[1];
         m.taskSuggestion = taskSuggestion(m.text, projectOf(r));
         if (result.warning) m.warning = [m.warning, result.warning].filter(Boolean).join(' ');
         if (m.text.length < 200000) m.suggestion = m.text.match(/^Suggested memory:\s*(.+)$/im)?.[1];
-        if(['challenge','opinion','integration','planner','investigator'].includes(role)){
+        if(['challenge','opinion','integration','planner','investigator'].includes(current.role)){
           if(requestFrom(m.text))m.warning='Coordination rounds cannot request tools.';
           return;
         }
@@ -736,6 +752,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
           req &&
           availableTools(projectOf(r), current.access, m.by, current).some((t) => t.name === req.tool)
         ) {
+          if(req.tool==='workspace.browser' && req.args.compiled) {m.warning='Use Workspace to explicitly approve a compiled browser check.';return;}
           if(req.tool==='workspace.browser'){m.browserKey=project.workspaceKey;m.browserDraft=r.draftId||'';}
           if(req.tool==='workspace.command')m.consoleKey=project.workspaceKey;
           m.request = req;
@@ -963,7 +980,21 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     const choice = interrupted ? { access: 'discuss', automatic: true } : workspaceMode(b, previous, project, order);
     const { access, automatic } = choice;
     if(b.mode==='worktrees')must(order.length>1&&access==='build'&&!b.flow&&!b.blind&&!b.independent&&!b.delegation&&!r.draftId,'Parallel worktrees require multiple writers, Build and a clean draft selection.');
-    const autoApply = !schedule && !previousRun && choice.autoApply && (!r.draftId || !!b.blind);
+    const retry = b.retryOf && must(r.messages.find(x=>x.id===b.retryOf && ids.includes(x.by)), 'Original assignment unavailable.');
+    if(retry){
+      const original=must(r.messages.find(x=>x.id===retry.parent),'Original task missing.');
+      must(!automatic && order.length===1 && order[0]===retry.by && !b.flow && !b.delegation && !b.edit &&
+        (!retry.role || retry.role==='builder' || retry.role==='writer' || access!=='build'),
+        'Start a new message to change the assignment.');
+      must(!original.run || (original.run.project===r.project && original.workspaceKey===project?.workspaceKey),
+        'Project changed. Start a new task.');
+      if(retry.role==='reviewer'){
+        const proposal=retry.reviewDraft || retry.baseDraft;
+        must(proposal && proposal===r.draftId && proposal===b.review && access==='plan' && !b.blind,
+          'Review target changed. Select the original draft or start a fresh review.');
+      }
+    }
+    const autoApply = !b.retryOf && !schedule && !previousRun && choice.autoApply && (!r.draftId || !!b.blind);
     const interpret = !!interrupted || needsInterpretation(b, choice, project, order);
     if (isMac(project?.root) && order.length && (interpret || access !== 'discuss')) {
       must(bridge?.info().online, 'Mac offline. Reconnect it before sending a workspace request.');
@@ -1000,6 +1031,8 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       by: 'user',
       access,
       automatic,
+      ...(retry ? {retryOf:retry.id,retrySnapshot:retry.role==='reviewer' ?
+        r.messages.find(x=>x.id===b.review)?.patch?.sourceSnapshot : undefined} : {}),
       ...(choice.loginCheck ? { loginCheck: true } : {}),
       interpret,
       autoApply,
@@ -1167,8 +1200,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       p.autoCheck =
         (p.autoCheck === true || (isMac(p.root) && p.permission==='trusted')) &&
         p.write &&
-        !!p.root &&
-        (!existing || existing.root === p.root || isMac(p.root));
+        !!p.root;
       const policy=bridge?.info().shares.find(s=>s.root===p.root)?.milestones;
       p.milestones=policy && (!existing || existing.root===p.root) && p.permission==='trusted' && p.milestones===policy ? policy : undefined;
       p.console=!!(!prefix&&p.write&&p.root&&p.console===true&&(!existing||existing.root===p.root));
@@ -1478,7 +1510,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       };
 
       const routing = needsInterpretation(b, current, projectOf(r), targets);
-      if (r.draftId && !b.blind) current.autoApply = false;
+      if (b.retryOf || (r.draftId && !b.blind)) current.autoApply = false;
       if (b.flow==='lead'&&current.access==='build')current.role='planner';
       else if(b.flow)current.role='opinion';
       else if (current.mode === 'team' && current.access === 'build' && targets.length > 1)
@@ -1549,7 +1581,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         'Tool is disabled for this project.',
       );
       if(req.tool==='workspace.browser'&&m.browserKey){
-        must(b.approved===true&&m.browserKey===p.workspaceKey&&m.browserDraft===(r.draftId||'')&&!req.args.site,'Review the request and current draft first.');
+        must(b.approved===true&&m.browserKey===p.workspaceKey&&m.browserDraft===(r.draftId||'')&&!req.args.site&&!req.args.compiled,'Review the request and current draft first.');
         closed.add(m.id);
         try {
           await api('browserCheck', {

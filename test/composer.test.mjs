@@ -1,0 +1,104 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { once } from 'node:events';
+import { randomInt } from 'node:crypto';
+import os from 'node:os';
+import fs from 'node:fs';
+
+test(
+  'switching chats cancels a delayed attachment before it can reach another recipient',
+  { skip: process.env.MEETUP_BROWSER_TEST !== '1' },
+  async () => {
+    const tmp = fs.mkdtempSync(join(fs.realpathSync(os.tmpdir()), 'meetup-review-'));
+    process.env.MEETUP_HOME = join(tmp, 'data');
+    const { start } = await import('../server.mjs');
+    const port = randomInt(41000, 50000);
+    const root = join(tmp, 'checkout');
+    fs.mkdirSync(root);
+    let room, fake;
+    const calls = [];
+    const infer = async (id, prompt, s, images, signal, update, runtime = {}) => {
+      calls.push({ id, prompt, images, runtime });
+      return fake(id, prompt, s, images, signal, update, runtime);
+    };
+    const server = start(port, infer, async (id) => []);
+    await once(server, 'listening');
+    async function api(action, body = {}) {
+      const res = await fetch('http://127.0.0.1:' + port + '/api/' + action, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Meetup': '1', Connection: 'close' },
+        body: JSON.stringify({ room, ...body }),
+      });
+      const r = await res.json();
+      if (!res.ok) throw Error(r.error);
+      return r;
+    }
+    try {
+      room = (await api('state')).rooms[0].id;
+      const install = join(os.homedir(), 'Library/Application Support/Meetup Browser/1.66.1');
+      const { chromium } = await import(join(install, 'node_modules/playwright-core/index.mjs'));
+      const browser = await chromium.launch({
+        headless: true,
+        chromiumSandbox: true,
+        ...(fs.existsSync(
+          join(
+            install,
+            'browsers/chromium_headless_shell-1260/chrome-headless-shell-mac-arm64/chrome-headless-shell',
+          ),
+        )
+          ? {
+              executablePath: join(
+                install,
+                'browsers/chromium_headless_shell-1260/chrome-headless-shell-mac-arm64/chrome-headless-shell',
+              ),
+            }
+          : { channel: 'chrome' }),
+      });
+      try {
+        fake = async () => ({ text: 'fixture' });
+        const page = await browser.newPage();
+        page.setDefaultTimeout(4000);
+        await api('room', { title: 'Room A', project: '', rules: '' });
+        const roomB = (await api('new')).id;
+        await api('room', { room: roomB, title: 'Room B', project: '', rules: '' });
+        await page.addInitScript(() => {
+          let f = File.prototype.text;
+          File.prototype.text = function () {
+            return new Promise((resolve) => {
+              window.finishFile = () => resolve(f.call(this));
+            });
+          };
+        });
+        await page.goto('http://127.0.0.1:' + port);
+        await page.locator('.profileGrid button').first().click();
+        await page.getByRole('button', { name: 'Room A', exact: true }).click();
+        await page.locator('button.row.selected').filter({ hasText: 'Room A' }).waitFor();
+        await page
+          .locator('.composer input[type=file]')
+          .setInputFiles({
+            name: 'Room-A-only.txt',
+            mimeType: 'text/plain',
+            buffer: Buffer.from('Synthetic A only'),
+          });
+        await page.waitForFunction(() => !!window.finishFile);
+        await page.getByRole('button', { name: 'Room B', exact: true }).click();
+        await page.locator('button.row.selected').filter({ hasText: 'Room B' }).waitFor();
+        await page.locator('.composer textarea').fill('@claude Meeting B');
+        await page.evaluate(() => window.finishFile());
+        await page.waitForTimeout(100);
+        assert.equal(await page.locator('.composer .pills').count(), 0);
+        await page.locator('button[title=Send]').click();
+        await page.waitForFunction(() => document.body.innerText.includes('fixture'));
+        assert.ok(!calls.at(-1).prompt.includes('Synthetic A only'));
+      } finally {
+        await browser.close();
+      }
+    } finally {
+      const done = once(server, 'close');
+      server.stop();
+      await done;
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  },
+);

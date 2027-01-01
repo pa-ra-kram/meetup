@@ -489,6 +489,11 @@ export async function runCheck(project, batch, command, signal, applied = false,
       const port = ['node', 'npm'].includes(key) ? await checkPort() : undefined;
       runs.push(await executeCheck(key, work.dir, port, signal));
       if (signal?.aborted) break;
+      if (runs.at(-1).ok && snapshotId(readTree(work.dir, true)) !== snapshot) {
+        runs.at(-1).ok = false;
+        runs.at(-1).text += '\nSource changed during ' + key + '. Verification invalidated.';
+        break;
+      }
     }
     const ok = runs.length === selected.length && runs.every((r) => r.ok) && !signal?.aborted;
     if (ok && onVerified) onVerified(join(work.dir, 'dist'), snapshot);

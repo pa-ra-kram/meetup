@@ -59,7 +59,7 @@ export function BrowserCheck({
         <select
           disabled={busy}
           value={plan.site}
-          onChange={(e) => set({ ...plan, site: e.target.value, entry: 'index.html' })}
+          onChange={(e) => set({ ...plan, compiled: false, site: e.target.value, entry: 'index.html' })}
         >
           <option value="">Workspace {scope.draft ? 'with draft' : 'checkout'}</option>
           {sites.map((s) => (
@@ -94,8 +94,8 @@ export function BrowserCheck({
         />
       </label>
       <small>
-        One line per action. Use CSS for click, fill and visible. Use expect for visible text. Leave blank to
-        check page load, script errors and horizontal overflow.
+        One line per action. Use CSS for click, fill and visible. Use expect for visible text. Include an
+        expect or visible assertion to verify the result.
       </small>
       <label className="toggle">
         <input
@@ -106,6 +106,17 @@ export function BrowserCheck({
         />
         Mobile width
       </label>
+      {!plan.site && (
+        <label className="toggle">
+          <input
+            type="checkbox"
+            disabled={busy}
+            checked={!!plan.compiled}
+            onChange={(e) => set({ ...plan, compiled: e.target.checked, entry: 'index.html' })}
+          />
+          Run npm run build in a temporary copy and preview dist
+        </label>
+      )}
       <button className="primary" disabled={busy || room.busy} onClick={run}>
         {busy ? 'Running...' : 'Run and save steps'}
       </button>
