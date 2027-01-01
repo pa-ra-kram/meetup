@@ -310,7 +310,10 @@ function writeChanges(batch, reverse) {
       done.unshift(w);
     }
   } catch (e) {
-    for (const w of done) put(w, w.original);
+    for (const w of done) {
+      try { put(w, w.original); }
+      catch { throw Object.assign(Error('Rollback incomplete. Check the saved diff and project files.'),{uncertain:true}); }
+    }
     throw e;
   }
 }

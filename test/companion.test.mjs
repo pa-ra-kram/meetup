@@ -25,6 +25,10 @@ test('Mac work is not replayed when offline, cancelled, or revoked', async () =>
   ctl.abort();
   await assert.rejects(job, /Stopped/);
   assert.deepEqual(await b.exchange({ kind: 'progress', id: first.id }, res), { cancel: true });
+  const partial = b.call(p, 'apply');
+  const firstWrite = await b.exchange(offer,res);
+  await b.exchange({kind:'result',id:firstWrite.id,error:'Partial rollback',uncertain:true},res);
+  await assert.rejects(partial,e=>e.uncertain===true);
   const applied = b.call(p, 'apply');
   const sent = await b.exchange(offer, res);
   assert.equal(sent.op, 'apply');

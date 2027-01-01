@@ -227,7 +227,7 @@ export function createBridge(digest, changed = () => {}, revoke = () => {}) {
     touch();
     job.renew();
     if (body.kind === 'progress') job.progress?.(body.text, body.activity);
-    else if (body.kind === 'result') job.finish(body.error ? Error(String(body.error)) : null, body.value,true);
+    else if (body.kind === 'result') job.finish(body.error ? Error(String(body.error)) : null, body.value,!body.uncertain);
     else throw Error('Invalid message.');
     return {};
   }

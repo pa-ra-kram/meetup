@@ -664,20 +664,20 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     const original = visible.find(x => x.id === m.parent);
     if (!original) return;
     const proposal=m.reviewDraft||m.baseDraft;
-    if(m.role==='reviewer' && (!proposal||cur.draftId!==proposal))
-      return toast('Select the original draft in Changes or request a fresh review.');
+    const fresh=m.role==='reviewer' && (!proposal || cur.draftId!==proposal || /Source changed since/.test(m.error||''));
+    if(fresh && !window.confirm('The original review no longer matches. Start a new Plan review of the current '+(cur.draftId?'draft':'checkout')+'?'))return;
     if(feedbackBlocked && !window.confirm("Replace the current draft with this retry?")) return;
     close();
     reset();
-    setRetryOf(m.id);
-    setAccess(m.role==='reviewer'?'plan':m.access || original.access || 'discuss');
-    if (m.role==='reviewer') setReview(proposal);
+    if(!fresh)setRetryOf(m.id);
+    setAccess(m.role==='reviewer'?'plan':m.access || (project?.root && original.access!=='discuss'?'plan':'discuss'));
+    if (m.role==='reviewer') setReview(fresh?cur.draftId||'':proposal);
     if (original.independent) setIndependent(original.independent);
     const model=m.model==='CLI default'?'':m.model;
     if(model || m.effort) setOnce({models:{[m.by]:model||''},effort:{[m.by]:m.effort||''}});
-    D('@' + m.by + ' ' + (m.role==='reviewer'?'Review the attached proposal and checks. Do not edit.':
+    D('@' + m.by + ' ' + (fresh?'Review the current '+(cur.draftId?'draft':'checkout')+' and report findings. Do not edit.':m.role==='reviewer'?'Review the attached proposal and checks. Do not edit.':
       m.assignment || original.text.replace(/@(chatgpt|codex|gemini|claude|all)\b/gi, '').trim()));
-    F((original.files || []).filter((file: Obj) => !file.ref));
+    if(m.role!=='reviewer') F((original.files || []).filter((file: Obj) => !file.ref));
     H(m.role!=='reviewer' && !!original.blind);
     input.current?.focus();
   }
@@ -1238,6 +1238,12 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                         {m.executed ? m.actionState || 'Completed' : m.actionState==='Failed'?'Retry':'Review'} {m.request.tool}
                         <ChevronRight />
                       </button>
+                    )}
+                    {m.request && !m.executed && !cur.busy && (
+                      <button className="quiet" disabled={working} onClick={()=>{
+                        if(window.confirm('Reject '+m.request.tool+' without running it?'))
+                          quick('rejectTool',{id:m.id,confirm:true});
+                      }}>Reject request</button>
                     )}
                     {['running', 'pending'].includes(m.status) && (
                       <button

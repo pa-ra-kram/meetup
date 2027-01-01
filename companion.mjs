@@ -264,6 +264,7 @@ export async function serve(config) {
       reply.value = await execute(config, job, controller.signal, beat.report);
     } catch (e) {
       reply.error = String(e.message).slice(0, 700);
+      if (e.uncertain) reply.uncertain=true;
     } finally {
       beat.stop();
     }

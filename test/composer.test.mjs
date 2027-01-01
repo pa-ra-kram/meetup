@@ -91,6 +91,12 @@ test(
         await page.locator('button[title=Send]').click();
         await page.waitForFunction(() => document.body.innerText.includes('fixture'));
         assert.ok(!calls.at(-1).prompt.includes('Synthetic A only'));
+        fake=async()=>({text:'Request\n```meetup\n{"tool":"memory.search","args":{"q":"test"}}\n```'});
+        await page.locator('.composer textarea').fill('@claude Request history');
+        await page.locator('button[title=Send]').click();
+        page.once('dialog',dialog=>dialog.accept());
+        await page.getByRole('button',{name:'Reject request',exact:true}).click();
+        await page.getByText('Rejected memory.search').waitFor();
       } finally {
         await browser.close();
       }

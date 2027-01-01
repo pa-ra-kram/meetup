@@ -30,7 +30,8 @@ async function fake(id, prompt, settings, images, signal, update, runtime = {}) 
         : undefined,
   });
   if (id==='claude' && prompt.endsWith('PARTIAL_GROUP"}')) throw Error('Unavailable');
-  if (runtime.mode==='plan' && prompt.endsWith('RETRY_REVIEW"}')) throw Error('Sign in');
+  if (runtime.mode==='plan' && id==='gemini' && prompt.split('\n').at(-1).includes('RETRY_REVIEW"')) return {text:'PEER_RESULT\nAPPROVE'};
+  if (runtime.mode==='plan' && prompt.split('\n').at(-1).includes('RETRY_REVIEW"')) throw Error('Sign in');
   if (runtime.imageRequest) return {
     text: 'My visual proposal', visual: {name: id + '.png', mime: 'image/png', image: 'iVBORw0KGgo='}
   };
@@ -2233,14 +2234,20 @@ test('pausing or revising during Auto routing re-evaluates the request without a
 
 test('retry stays on the reviewed snapshot and cannot become an implementation', async () => {
   const {send,project,file}=await workspaceFixture('trusted');
-  await send('@chatgpt @claude Fix RETRY_REVIEW',{mode:'team'});
+  await send('@chatgpt @claude @gemini Fix RETRY_REVIEW',{mode:'team',files:[{name:'goal.txt',text:'ORIGINAL_EVIDENCE'}]});
   const c=await idle();
   const [,builder,reviewer]=c.messages;
   assert.equal(reviewer.status,'failed');
   const retry={retryOf:reviewer.id,access:'plan',review:builder.id,mode:'parallel'};
   await assert.rejects(send('@claude Implement',{...retry,access:'build'}),/assignment/);
-  await send('@claude Review',retry);
+  assert.match(c.messages[3].text,/PEER_RESULT/);
+  await api('send',{text:'LATER_DISCUSSION',note:true});
+  const preview=await api('context',{...retry,text:'@claude Review'});
+  assert.doesNotMatch(preview.prompt,/PEER_RESULT|LATER_DISCUSSION/);
+  await send('@claude Review',{...retry,preview:{access:'plan',autoApply:false,draftId:builder.id,cursor:(await api('chat')).messages.at(-1).id}});
   const result=await idle();
+  assert.doesNotMatch(calls.at(-1).prompt,/PEER_RESULT|LATER_DISCUSSION/);
+  assert.equal(calls.at(-1).prompt.split('ORIGINAL_EVIDENCE').length,2);
   assert.equal(result.messages.at(-1).role,'reviewer');
   assert.equal(result.messages.at(-1).verdict,'APPROVE');
   assert.equal(result.draftId,builder.id);
@@ -2369,6 +2376,15 @@ test('interrupted manual apply, undo and partial writes reconcile without replay
   fs.writeFileSync(file,'Proposed');
   assert.equal((await simulate(false)).state,'uncertain');
   await assert.rejects(send('@claude Fix another file',{access:'build'}),/interrupted write/);
+  await assert.rejects(api('room',{title:'move',project:''}),/interrupted write/);
+  const member=(await api('create-profile',{name:'Recovery tester'})).id;
+  const other=(action,b)=>api(action,b,{'X-Meetup-Profile':member});
+  const child=join(project.root,'child');
+  fs.mkdirSync(child);
+  const p=await other('project',{project:{title:'Nested',root:child,permission:'review'},confirmFolder:child});
+  const nested=(await other('new',{project:p.id})).id;
+  const build=()=>other('send',{room:nested,text:'@gemini Fix',workspaceKey:p.workspaceKey,access:'build'});
+  await assert.rejects(build(),/interrupted write/);
   const reconcile=()=>api('reconcile',{id,key:project.workspaceKey});
   await assert.rejects(reconcile(),/both checkpoints/);
   const created=join(project.root,'new-dir','created.txt');
@@ -2376,8 +2392,21 @@ test('interrupted manual apply, undo and partial writes reconcile without replay
   fs.mkdirSync(join(project.root,'new-dir'));
   fs.writeFileSync(created,'New file');
   assert.equal((await reconcile()).state,'applied');
+  await build();
+  for(let i=0;i<50&&(await other('chat',{room:nested})).busy;i++)await new Promise(resolve=>setTimeout(resolve,10));
+  assert.equal((await other('chat',{room:nested})).messages.at(-1).patch.state,'pending');
   const applied=await simulate(false);
   assert.equal(applied.state,'applied');assert.ok(!applied.automatic);
   fs.unlinkSync(created);fs.writeFileSync(file,'Original');
   assert.equal((await simulate(true)).state,'undone');
+});
+
+test('a participant stopped before assignment cannot inherit Build on retry',async()=>{
+  const {send}=await workspaceFixture('trusted');
+  await send('@chatgpt @claude Implement BLOCK_TEST',{access:'build',mode:'team',flow:'lead'});
+  const stopped=(await idle()).messages.find(m=>m.by==='claude' && m.status==='stopped');
+  assert.ok(stopped);
+  await assert.rejects(send('@claude Fix',{access:'build',retryOf:stopped.id}),/assignment/);
+  await send('@claude Inspect',{access:'plan',retryOf:stopped.id});
+  assert.equal((await idle()).messages.at(-1).access,'plan');
 });

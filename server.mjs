@@ -112,7 +112,7 @@ function filesFrom(input) {
 }
 // Keep legacy keys for the original profile. Each profile owns its own
 // in-memory jobs, sessions, notifications and persistence closures.
-function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp, bridge) {
+function openProfile(db, origin, infer, discover, {writers, interrupted}, prefix, name, readMcp, bridge) {
   const index = historyIndex(db, prefix);
   const backups = chatBackups(data, prefix);
   const write = db.prepare('INSERT OR REPLACE INTO records VALUES (?,?)');
@@ -150,6 +150,9 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     }
   }
   const persist = (r) => {
+    const pending = r.messages.find(m=>m.patch?.state==='uncertain');
+    if (pending) interrupted.set(r,get('patch/'+pending.id)?.root);
+    else interrupted.delete(r);
     index.persist(r, () => save('room/' + r.id, r));
     notify();
   };
@@ -200,11 +203,10 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
   const projectOf = (r) => projects.find((p) => p.id === r.project);
   const closed = new Set();
   function canWrite(root, inspecting=false) {
-    if(!inspecting && rooms.some(r=>projectOf(r)?.root===root && r.messages.some(m=>m.patch?.state==='uncertain')))
+    const overlaps = dir => dir && (dir === root || dir.startsWith(root + '/') || root.startsWith(dir + '/'));
+    if (!inspecting && [...interrupted.values()].some(overlaps))
       throw Error('Check the interrupted write in Changes before starting another write.');
-    return ![...writers.keys()].some(
-      (dir) => dir === root || dir.startsWith(root + '/') || root.startsWith(dir + '/'),
-    );
+    return ![...writers.keys()].some(overlaps);
   }
   const busyMessage =
     'Another build is using this folder. Wait for the build and review to finish, then send again.';
@@ -329,6 +331,17 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
           r.messages.findIndex((x) => x.id === b.edit),
         )
       : r.messages;
+    const prior = b.retryOf && before.find(m=>m.id===b.retryOf);
+    if (prior?.role==='reviewer') {
+      // Reconstruct the evidence available before this review round, without peer verdicts.
+      const proposal=before.find(m=>m.id===(prior.reviewDraft || prior.baseDraft));
+      const i=before.findIndex(m=>m.id===proposal?.parent);
+      must(i>=0 && proposal?.patch, 'Review evidence unavailable. Start a fresh review.');
+      const task=before[i];
+      const evidence=prior.evidence || [task.id,proposal.id,before.find(m=>m.check?.proposal===proposal.id)?.id].filter(Boolean);
+      const byId=new Map(before.map(m=>[m.id,m]));
+      return [...(task.blind?[]:before.slice(0,i)),...evidence.map(id=>must(byId.get(id),'Review evidence missing. Start a fresh review.'))];
+    }
     if (b.independent) {
       const index = before.findIndex((x) => x.id === b.independent && x.by === 'user');
       must(index >= 0, 'Original question missing.');
@@ -337,7 +350,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     return before;
   }
   function autoSummary(r, past, user) {
-    if (user.loginCheck || user.blind || user.independent || !user.targets.length || r.autoCompact === false) return;
+    if (user.loginCheck || user.blind || user.independent || user.retryOf || !user.targets.length || r.autoCompact === false) return;
     const view = compactView(r, past);
     if (
       view.filter((m) => !m.pinned && m.by !== 'summary' && (!m.status || m.status === 'done')).length < 3 ||
@@ -435,7 +448,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       if (user.retryOf) {
         const priorAssignment=r.messages.find(x=>x.id===user.retryOf);
         Object.assign(m,{retryOf:user.retryOf,reviewDraft:priorAssignment.reviewDraft||priorAssignment.baseDraft,
-          assignment:priorAssignment.assignment,outcome:priorAssignment.outcome});
+          assignment:priorAssignment.assignment,outcome:priorAssignment.outcome,evidence:priorAssignment.evidence});
         current.role=priorAssignment.role;
         current.assignment=m.assignment;
         current.outcome=m.outcome;
@@ -837,6 +850,8 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         }
         phase(revisionOf?'Reviewing revision':'Reviewing');
         const evidence=[...prior,...(revisionOf?[]:[user]),author,...(report?[report]:[])];
+        const round=[...new Set(evidence.slice(past.length).map(m=>m.id))];
+        for(const m of reviewers) m.evidence=round;
         await Promise.all(reviewers.map(m=>speak(m,evidence,'reviewer')));
         for(const m of reviewers) m.verdict = m.status==='done' && !m.warning && !m.request && m.snapshot===author.patch.sourceSnapshot
           ? /^(APPROVE|CHANGES_REQUIRED)$/.exec(m.text.trim().split('\n').at(-1).trim())?.[1] : undefined;
@@ -995,7 +1010,8 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     if(retry){
       const original=must(r.messages.find(x=>x.id===retry.parent),'Original task missing.');
       must(!automatic && order.length===1 && order[0]===retry.by && !b.flow && !b.delegation && !b.edit &&
-        (!retry.role || retry.role==='builder' || retry.role==='writer' || access!=='build'),
+        (access!=='build' || (retry.access==='build' && (!retry.role || ['builder','writer'].includes(retry.role)))) &&
+        (access==='discuss' || (retry.access||original.access)!=='discuss'),
         'Start a new message to change the assignment.');
       must(!original.run || (original.run.project===r.project && original.workspaceKey===project?.workspaceKey),
         'Project changed. Start a new task.');
@@ -1016,7 +1032,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         b.preview.access === access &&
           b.preview.autoApply === autoApply &&
           (b.preview.draftId || '') === (r.draftId || '') &&
-          b.preview.cursor === previous.at(-1)?.id &&
+          b.preview.cursor === (retry?.role==='reviewer' ? r.messages : previous).at(-1)?.id &&
           b.workspaceKey === project?.workspaceKey,
         'Conversation or access changed. Check the mode and send again.',
       );
@@ -1201,6 +1217,8 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         p.root = selectedFolder;
       } else p.root = folder(selectedFolder);
       const existing = projects.find((x) => x.id === p.id);
+      if (existing && existing.root!==p.root)
+        must(!rooms.some(r=>r.project===p.id && interrupted.has(r)),'Resolve the interrupted write before moving this project.');
       must(!existing || (existing.version||0)===(p.version||0),'Project settings changed. Reopen the project before saving.');
       p.version=(existing?.version||0)+1;
       must(existing?.workspaceKey === p.workspaceKey, 'Project permissions changed. Reopen the project.');
@@ -1357,6 +1375,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     if (action === 'room') {
       must(!jobs.has(r.id), 'Wait until all participants finish.');
       must(!b.project || projects.some((p) => p.id === b.project), 'Project not found.');
+      must(r.project===b.project || !interrupted.has(r),'Resolve the interrupted write before moving this chat.');
       if(r.project!==b.project||b.archived)delete r.schedule;
       if(r.project!==b.project)delete r.browserPlan;
       if (r.project !== b.project) delete r.draftId;
@@ -1548,6 +1567,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       const routing = needsInterpretation(b, current, projectOf(r), targets);
       if (b.retryOf || (r.draftId && !b.blind)) current.autoApply = false;
       current.flow=b.flow;
+      current.retryOf=b.retryOf;
       if(b.flow==='lead'&&current.access==='build'){current.role='planner';current.access='plan';current.autoApply=false;current.delegation=false;}
       else if(b.flow)current.role='opinion';
       else if (current.mode === 'team' && current.access === 'build' && targets.length > 1)
@@ -1820,16 +1840,16 @@ export function start(port = 4317, infer = run, discover = providerModels, readM
   const local = 'http://127.0.0.1:' + port;
   const origin = access?.origin || local;
   // All profiles share local files, including projects with different IDs.
-  const writers = new Map();
+  const locks = {writers:new Map(), interrupted:new Map()};
   const profiles = new Map();
   const bridge = access && loadBridge(data, () => {
     for (const w of profiles.get('default')?.watchers ?? []) w.write('data: update\n\n');
   });
-  profiles.set('default', openProfile(db, origin, infer, discover, writers, '', undefined, readMcp, bridge));
+  profiles.set('default', openProfile(db, origin, infer, discover, locks, '', undefined, readMcp, bridge));
   for (const { id } of db.prepare("SELECT id FROM records WHERE id GLOB 'profile/*/settings'").all()) {
     const key = id.split('/')[1];
     if (/^[a-f0-9-]{36}$/.test(key))
-      profiles.set(key, openProfile(db, origin, infer, discover, writers, 'profile/' + key + '/', undefined, readMcp));
+      profiles.set(key, openProfile(db, origin, infer, discover, locks, 'profile/' + key + '/', undefined, readMcp));
   }
   function profile(id) {
     return must(profiles.get(id), 'Unknown profile. Choose a profile again.');
@@ -1931,7 +1951,7 @@ export function start(port = 4317, infer = run, discover = providerModels, readM
       const key = uid();
       db.exec('BEGIN');
       try {
-        const created = openProfile(db, origin, infer, discover, writers, 'profile/' + key + '/', name, readMcp);
+        const created = openProfile(db, origin, infer, discover, locks, 'profile/' + key + '/', name, readMcp);
         db.exec('COMMIT');
         profiles.set(key, created);
         return { id: key };
