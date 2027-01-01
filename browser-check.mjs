@@ -7,9 +7,12 @@ import { proposedFiles, readTree, snapshotId } from './workspace.mjs';
 const home = join(homedir(), 'Library/Application Support/Meetup Browser');
 const install = join(home, '1.66.1');
 const virtual = 'https://workspace.invalid';
-export function sites(service) {
-  const file = join(home, 'origins.json');
-  const list = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : [];
+export function sites(service, file = join(home, 'origins.json')) {
+  const st = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (st && (!st.isFile() || st.uid !== process.getuid() || st.nlink !== 1 || st.mode & 0o077))
+    throw Error('Use a private origins.json owned by the service account.');
+  const list = st ? JSON.parse(fs.readFileSync(file, 'utf8')) : [];
+  if (!Array.isArray(list)) throw Error('Expected an array of allowed sites.');
   return [
     ...new Set(
       [service, ...list].filter((s) => {

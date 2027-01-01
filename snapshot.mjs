@@ -21,15 +21,13 @@ function payload(file) {
   if (!stat.isFile() || stat.nlink !== 1) throw Error('Unexpected snapshot file');
   return createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 }
+const snapshotPath = /^(meetup\.sqlite|release\.json|chat-backups\/[a-f0-9]{64}\/\d{13}-[a-f0-9]{64}\.json\.gz)$/;
 export function restore(source, target) {
   const { files, count } = JSON.parse(fs.readFileSync(join(source, 'snapshot.json'), 'utf8'));
   if (!Object.hasOwn(files, 'meetup.sqlite')) throw Error('Missing database');
   fs.mkdirSync(target, { mode: 0o700 });
   for (const [name, hash] of Object.entries(files)) {
-    if (
-      !/^(meetup\.sqlite|release\.json|chat-backups\/[a-f0-9]{64}\/\d{13}-[a-f0-9]{64}\.json\.gz)$/.test(name)
-    )
-      throw Error('Invalid snapshot path');
+    if (!snapshotPath.test(name)) throw Error('Invalid snapshot path');
     const from = join(source, name),
       to = join(target, name);
     if (payload(from) !== hash) throw Error('Checksum mismatch');
@@ -49,6 +47,14 @@ export function snapshot(source, root) {
   const tmp = join(root, '.partial-' + id),
     dest = join(root, id);
   fs.mkdirSync(tmp, { mode: 0o700 });
+  try {
+    return writeSnapshot(source, tmp, dest);
+  } catch (error) {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    throw error;
+  }
+}
+function writeSnapshot(source, tmp, dest) {
   const db = new DatabaseSync(join(source, 'meetup.sqlite'), { readOnly: true });
   try {
     db.prepare('VACUUM INTO ?').run(join(tmp, 'meetup.sqlite'));
@@ -59,11 +65,14 @@ export function snapshot(source, root) {
   const files = { 'meetup.sqlite': payload(join(tmp, 'meetup.sqlite')) };
   function copy(name) {
     const from = join(source, name);
-    if (fs.lstatSync(from).isDirectory() && name.startsWith('chat-backups')) {
+    if (fs.lstatSync(from).isDirectory() && /^chat-backups(?:\/[a-f0-9]{64})?$/.test(name)) {
       fs.mkdirSync(join(tmp, name), { mode: 0o700 });
-      for (const file of fs.readdirSync(from)) copy(join(name, file));
+      for (const file of fs.readdirSync(from)) {
+        if (file !== '.DS_Store') copy(join(name, file));
+      }
       return;
     }
+    if (!snapshotPath.test(name)) throw Error('Unexpected chat backup path');
     const hash = payload(from);
     fs.copyFileSync(from, join(tmp, name), fs.constants.COPYFILE_EXCL);
     if (payload(join(tmp, name)) !== hash) throw Error('Source changed during snapshot');

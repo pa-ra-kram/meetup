@@ -95,3 +95,58 @@ test('withdrawn shares cannot receive queued work and uptime updates are bounded
   assert.deepEqual(b.info().shares, []);
   b.stop();
 });
+
+test('a lost progress update recovers without losing new text or ignoring cancellation', async t => {
+  const { jobHeartbeat } = await import('../companion-health.mjs');
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+  const ctl = new AbortController(), seen = [];
+  const beat = jobHeartbeat(ctl, async body => {
+    seen.push(body);
+    if (seen.length === 1) throw Error('offline');
+    return { cancel: seen.length === 3 };
+  }, 'job');
+  t.after(beat.stop);
+  beat.report('old', 'test');
+  t.mock.timers.tick(1500);
+  beat.report('new');
+  await Promise.resolve();
+  assert.equal(ctl.signal.aborted, false);
+  t.mock.timers.tick(1500);
+  await Promise.resolve();
+  assert.deepEqual(seen[1], { kind: 'progress', id: 'job', text: 'new', activity: 'test' });
+  t.mock.timers.tick(1500);
+  await Promise.resolve();
+  assert.equal(ctl.signal.aborted, true);
+});
+
+test('a stalled heartbeat is bounded, revocation stops immediately, cleanup disarms the deadline', async t => {
+  const { jobHeartbeat } = await import('../companion-health.mjs');
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+  const stalled = new AbortController(), revoked = new AbortController(), complete = new AbortController();
+  const beat = jobHeartbeat(stalled, () => new Promise(() => {}), 'stalled');
+  const rejected = jobHeartbeat(revoked, async () => { throw { status: 403 }; }, 'revoked');
+  jobHeartbeat(complete, async () => ({}), 'done').stop();
+  t.mock.timers.tick(1500);
+  await Promise.resolve();
+  assert.equal(revoked.signal.aborted, true);
+  assert.equal(stalled.signal.aborted, false);
+  t.mock.timers.tick(22500);
+  assert.equal(stalled.signal.aborted, true);
+  assert.equal(complete.signal.aborted, false);
+  beat.stop();
+  rejected.stop();
+});
+
+test('delivery retries the same result on temporary failures only', async () => {
+  const { deliverResult } = await import('../companion-health.mjs');
+  const result = { kind: 'result', id: 'one' };
+  for (const [status, attempts] of [[503, 3], [401, 1]]) {
+    const seen = [];
+    await assert.rejects(deliverResult(async body => {
+      seen.push(body);
+      throw Object.assign(Error('unavailable'), { status });
+    }, result, async () => {}));
+    assert.equal(seen.length, attempts);
+    assert.ok(seen.every(body => body === result));
+  }
+});

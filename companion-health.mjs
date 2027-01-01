@@ -73,3 +73,64 @@ export function monitor(config, inspect, bins, discover, now = () => performance
     },
   };
 }
+
+// Stop before the bridge expires the job at 30 seconds. A transient failure
+// can be retried, but a cancelled or unauthorized job must stop immediately.
+function transient(error) {
+  const status = error?.status;
+  return status == null || status === 408 || status === 429 || status >= 500;
+}
+
+export function jobHeartbeat(controller, exchange, id) {
+  let waiting = false, stopped = false, deadline;
+  let pending = {};
+  function renew(elapsed = 0) {
+    clearTimeout(deadline);
+    deadline = setTimeout(() => controller.abort(), Math.max(0, 24000 - elapsed));
+  }
+  renew();
+  const timer = setInterval(async () => {
+    if (waiting || stopped || controller.signal.aborted) return;
+    waiting = true;
+    const sent = performance.now();
+    const update = pending;
+    pending = {};
+    try {
+      const response = await exchange({ kind: 'progress', id, ...update });
+      if (stopped || controller.signal.aborted) return;
+      if (response.cancel) controller.abort();
+      else renew(performance.now() - sent);
+    } catch (error) {
+      if (stopped) return;
+      if (!transient(error)) controller.abort();
+      else pending = { ...update, ...pending };
+    } finally {
+      waiting = false;
+    }
+  }, 1500);
+  return {
+    report(value, line) {
+      if (value !== undefined) pending.text = value.slice(0, 200000);
+      if (line) pending.activity = line.slice(0, 500);
+    },
+    stop() {
+      stopped = true;
+      clearInterval(timer);
+      clearTimeout(deadline);
+    },
+  };
+}
+
+// Re-deliver only the result, never the operation. A duplicate result for a
+// completed job is acknowledged with cancel by the bridge.
+export async function deliverResult(exchange, reply, delay) {
+  const waits = [0, 500, 1500];
+  for (const [attempt, wait] of waits.entries()) {
+    if (wait) await delay(wait);
+    try {
+      return await exchange(reply);
+    } catch (error) {
+      if (attempt === waits.length - 1 || !transient(error)) throw error;
+    }
+  }
+}

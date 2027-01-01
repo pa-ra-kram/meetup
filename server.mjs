@@ -646,7 +646,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
                   : undefined;
                 const checked = remoteResult ? await mac(project,'verifyDraft',{
                   batch,by:m.by,proposal:m.id,model:selectedModel(m.by,choices),effort:m.effort,
-                  repair:!!repair,prompt:repair ? prompt : undefined
+                  repair:!!repair,prompt:repair ? prompt : undefined,images:repair ? images : undefined
                 },ctl.signal,(_,line)=>line&&activity(line)) : await verifyEdit({
                   project,
                   base: workspace.base,

@@ -1,3 +1,4 @@
+import { serverSettings } from './service-settings.mjs';
 import { stageRelease, activateRelease } from './releases.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync, chmodSync, readFileSync, existsSync } from 'node:fs';
@@ -18,6 +19,7 @@ mkdirSync(join(data, 'work'), { recursive: true });
 const lan = existsSync(join(data, '.lan.json'));
 if (!lan && (process.env.MEETUP_SERVER === '1' || (existsSync(plist) && readFileSync(plist,'utf8').includes('MEETUP_SERVER'))))
   throw Error('Restore server access settings before deploying.');
+const serviceConfig = lan ? serverSettings(plist) : {};
 const release = stageRelease(import.meta.dirname, join(import.meta.dirname, 'dist'));
 writeFileSync(join(data, 'launcher.mjs'), readFileSync(join(import.meta.dirname, 'launcher.mjs')), {
   mode: 0o600,
@@ -27,8 +29,7 @@ if (lan) {
 }
 const vars = {
   ...(lan ? {MEETUP_SERVER:'1', MEETUP_PROJECTS:dirname(import.meta.dirname),
-    MEETUP_CONCURRENCY:process.env.MEETUP_CONCURRENCY || '2',
-    MEETUP_MCP_URLS:process.env.MEETUP_MCP_URLS || ''} : {}),
+    ...serviceConfig} : {}),
   PATH: [
     dirname(process.execPath),
     '/opt/homebrew/bin',

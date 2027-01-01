@@ -20,9 +20,12 @@ export function Reconnect({ provider, refreshed, retry, resolved, change }: Prop
   if (!lan || !Object.hasOwn(names, provider)) return null;
   return (
     <>
-      {!resolved && <button type="button" className="secondary reconnect" onClick={() => setShow(true)}>
-        {change ? 'Change account' : 'Reconnect ' + names[provider]}
-      </button>}
+      {!resolved && (
+        <button type="button" className="secondary reconnect" onClick={() => setShow(true)}
+          aria-label={change ? 'Change ' + names[provider] + ' account' : undefined}>
+          {change ? 'Change account' : 'Reconnect ' + names[provider]}
+        </button>
+      )}
       {show &&
         createPortal(
           <Login provider={provider} refreshed={refreshed} retry={retry} close={() => setShow(false)} />,
