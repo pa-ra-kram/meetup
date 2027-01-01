@@ -42,7 +42,7 @@ import { data, run, status, selectedModel } from './providers.mjs';
 import { modelList, providerModels } from './models.mjs';
 import { modelDecision, modelTask, taskChoices } from './model-policy.mjs';
 import {
-  defaults, ids,
+  defaults, ids, imageContext,
   route,
   compactView,
   summarySource,
@@ -164,6 +164,8 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         for(const q of m.run.questions||[]) if(!q.finished)Object.assign(q,{error:'Interrupted',finished:now()});
         Object.assign(m.run,{stage:'Interrupted',finished:now()});
       }
+    for (const m of r.messages) if(m.actionState==='Executing')
+      Object.assign(m,{actionState:'Interrupted',executed:true,actionAt:now()});
     for (const msg of r.messages)
       if (['pending', 'running'].includes(msg.status)) {
         msg.status = 'stopped';
@@ -231,7 +233,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
   }
   function context(id, r, past, current, options = {}, paths) {
     if (current.loginCheck) {
-      return { prompt: 'Reply only with "Connected." to confirm this account can respond.', history: [], references: [] };
+      return { prompt: 'Reply only with "Connected." to confirm this account can respond.', history: [], references: [], images: [] };
     }
     const project = projectOf(r);
     const mode = current.access || 'discuss';
@@ -274,9 +276,10 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     const index = previous?.key === key && previous.source===current.sourceId ? past.findIndex((m) => m.id === previous.cursor) : -1;
     const resume = index >= 0 ? previous.session : undefined;
     const history = resume ? past.slice(index + 1) : current.blind ? past : compactView(r, past);
+    const {rows,images,omitted}=imageContext(history,current);
     const prompt = promptFor(
       id,
-      history,
+      rows,
       { ...current, references, handoff: handoff(r, project, past, current, get) },
       settings,
       project,
@@ -293,7 +296,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
             ]),
           ]),
     );
-    return { prompt, history, references, key, resume, persistent: mayResume ? r.id + '-' + id : undefined };
+    return { prompt, history:rows, images, omitted, references, key, resume, persistent: mayResume ? r.id + '-' + id : undefined };
   }
   function prepareFiles(r, b, remoteRefs) {
     const files = filesFrom((b.files || []).filter((f) => !f.ref));
@@ -545,13 +548,8 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
           resume: ctx.resume,
           persistent: ctx.persistent,
         };
-        const images = [...ctx.history.filter((x) => x.id !== user.id), user]
-          .flatMap((x) => x.files || [])
-          .filter((f) => f.image);
-        must(
-          images.reduce((a, b) => a + b.image.length, 0) < 18000000,
-          'Too many images in this chat. Start a new chat to continue.',
-        );
+        const images=ctx.images;
+        if (ctx.omitted) activity('Older images omitted for size: '+ctx.omitted);
         m.model = selectedModel(m.by, choices) || 'CLI default';
         m.effort = choices.effort[m.by];
         let tick = 0;
@@ -756,6 +754,8 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
           if(req.tool==='workspace.browser'){m.browserKey=project.workspaceKey;m.browserDraft=r.draftId||'';}
           if(req.tool==='workspace.command')m.consoleKey=project.workspaceKey;
           m.request = req;
+          m.actionState='Requested';
+          m.actionKey=project?.workspaceKey;
           m.scope = JSON.stringify([r.project, projectOf(r)?.root, projectOf(r)?.connections]);
           if (req.tool === 'memory.search' && !connections.some(c => c.name === 'memory')) {
             if (typeof req.args.q === 'string' && req.args.q.length <= 200 && !req.args.q.includes('\0'))
@@ -933,8 +933,10 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       const stopped = r.messages.some(m=>m.parent===user.id && ['failed','stopped'].includes(m.status));
       if(signalGroup.pending)await signalGroup.pending;
       delete user.run.dispatching;
-      phase(result?.patch.state==='applied'?'Applied':user.run.halt==='pause'?'Paused':user.run.halt==='revise'?'Revised':
-        user.run.halt==='stop'?'Stopped':stopped?'Needs attention':result?'Awaiting review':user.access==='build'?'No edits':'Finished');
+      user.run.incomplete=r.messages.filter(m=>m.parent===user.id && ['failed','stopped'].includes(m.status)).map(m=>m.by);
+      phase(user.run.halt==='pause'?'Paused':user.run.halt==='revise'?'Revised':
+        user.run.halt==='stop'?'Stopped':stopped?'Needs attention':result?.patch.state==='applied'?'Applied':
+        result?'Awaiting review':user.access==='build'?'No edits':'Finished');
       user.run.finished=now();
     }
   }
@@ -1048,6 +1050,14 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       must(['lead','debate','synthesis'].includes(b.flow)&&order.length>0&&!b.independent&&!b.blind&&
         (b.flow==='lead'?b.mode==='team':(order.length>1&&!interpret&&access!=='build')),'Choose a compatible workflow and tag participants.');
       user.flow=b.flow;
+    }
+    // Reject a request that cannot fit before replacing an edited turn or saving any new history.
+    if(order.length && files.length){
+      imageContext([],user);
+      const candidate={...user,targets:order,mode:b.mode,blind:!!b.blind,flow:b.flow,imageRequest};
+      const past=b.blind?[]:previous;
+      const compact=autoSummary(r,past,candidate);
+      for (const id of order) context(id,compact?{...r,compact}:r,past,candidate,choices,[]);
     }
     if (b.edit) {
       must(
@@ -1252,7 +1262,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       must(!connections.some(x => x.name === c.name), 'This name was just connected.');
       connections.push(c);
       saveConnections();
-      return result;
+      return result.url?{...result,pendingId:c.id}:result;
     }
     if (action === 'reconnect') {
       must(b.confirm === true && !jobs.size, 'Confirm reconnection when chats are idle.');
@@ -1450,7 +1460,18 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     }
     if(action==='schedule'){
       must(!prefix&&!jobs.has(r.id),'Only the owner can schedule checks in an idle room.');
-      scheduleCheck(r,projectOf(r),b);
+      if(b.runNow){
+        const s=r.schedule;
+        must(s && s.finished===b.finished && ['Pending review','Unavailable','Access changed','Failed','Interrupted','Needs attention'].includes(s.result)
+          && b.confirm===true && s.project===r.project && s.key===b.key && projectOf(r)?.workspaceKey===s.key,
+          'Schedule or permissions changed. Review the saved job again.');
+        must(!r.draftId && !r.messages.some(m=>m.patch?.state==='pending'||(m.request&&!m.executed)),
+          'Resolve pending drafts and requests first.');
+        const at=now();
+        s.retryAt=at;
+        s.result='Queued';
+        delete s.finished;
+      } else scheduleCheck(r,projectOf(r),b);
       persist(r);
       return {};
     }
@@ -1511,7 +1532,8 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
 
       const routing = needsInterpretation(b, current, projectOf(r), targets);
       if (b.retryOf || (r.draftId && !b.blind)) current.autoApply = false;
-      if (b.flow==='lead'&&current.access==='build')current.role='planner';
+      current.flow=b.flow;
+      if(b.flow==='lead'&&current.access==='build'){current.role='planner';current.access='plan';current.autoApply=false;current.delegation=false;}
       else if(b.flow)current.role='opinion';
       else if (current.mode === 'team' && current.access === 'build' && targets.length > 1)
         current.role = 'builder';
@@ -1522,17 +1544,34 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         models: { ...settings.models, ...b.once?.models },
         effort: { ...settings.effort, ...b.once?.effort },
       };
+      if (b.retryOf) {
+        const prior=r.messages.find(m=>m.id===b.retryOf);
+        Object.assign(current,{role:prior?.role,assignment:prior?.assignment,outcome:prior?.outcome,reviewFocus:prior?.reviewFocus});
+      }
+      const p=projectOf(r);
+      let paths, catalog;
+      if(current.access!=='discuss' && p?.root){
+        const batch=activeDraft(r,p,current,get)?.batch;
+        if(isMac(p.root)){
+          const prepared=await mac(p,'prepare',{batch,discover:targets[0]});
+          paths=prepared.paths;catalog=prepared.catalog||[];
+          Object.assign(current,{checkout:prepared.checkout,deviceEpoch:prepared.epoch,sourceId:prepared.snapshot});
+        }else{
+          const snapshot=proposedFiles(readTree(p.root),batch||{changes:[]});
+          paths=[...snapshot.keys()];
+          Object.assign(current,{checkout:checkout(p.root),sourceId:snapshotId(snapshot)});
+        }
+        if(current.role==='reviewer')current.reviewSnapshot=current.sourceId;
+      }
       const ctx = context(
         targets[0] || 'chatgpt',
         compact ? { ...r, compact } : r,
         b.blind ? [] : past,
         current,
         targets.length
-          ? await taskChoices(targets[0], modelTask(current.access, current.text, current.role), options, discover)
+          ? await taskChoices(targets[0], modelTask(current.access, current.text, current.role), options, catalog?async()=>catalog:discover)
           : options,
-        isMac(projectOf(r)?.root) && current.access !== 'discuss'
-          ? (await mac(projectOf(r), 'prepare', {batch:activeDraft(r,projectOf(r),current,get)?.batch})).paths
-          : undefined,
+        paths,
       );
       return {
         targets,
@@ -1543,6 +1582,14 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         resumed: !!ctx.resume,
       };
     }
+    if (action==='rejectTool') {
+      const m=must(r.messages.find(x=>x.id===b.id));
+      must(m.request && !m.executed && !closed.has(m.id) && !jobs.has(r.id) && b.confirm===true,
+        'Request unavailable or already resolved.');
+      Object.assign(m,{executed:true,actionState:'Rejected',actionAt:now()});
+      persist(r);
+      return {};
+    }
     if (action === 'tool') {
       const m = must(r.messages.find((x) => x.id === b.id)),
         req = m.request,
@@ -1552,7 +1599,8 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         'This request is no longer available.',
       );
       must(
-        m.scope === JSON.stringify([r.project, p?.root, p?.connections]),
+        m.scope === JSON.stringify([r.project, p?.root, p?.connections]) &&
+          (!m.actionKey || m.actionKey===p?.workspaceKey),
         'Project access changed. Request the action again.',
       );
       if (m.historyRequest && req.tool === 'memory.search') {
@@ -1569,7 +1617,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         const revision = createHash('sha256').update(JSON.stringify([r.id, m.id, project, diff])).digest('hex');
         if (!b.approved) return { diff, revision, source: project };
         must(b.approved === true && b.revision === revision, 'History changed. Review the excerpts again.');
-        m.executed = true;
+        Object.assign(m,{executed:true,actionState:'Completed',actionAt:now()});
         r.messages.push({ by: 'tool', id: uid(), at: now(), historical: true, text: diff });
         persist(r);
         return {};
@@ -1584,13 +1632,16 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         must(b.approved===true&&m.browserKey===p.workspaceKey&&m.browserDraft===(r.draftId||'')&&!req.args.site&&!req.args.compiled,'Review the request and current draft first.');
         closed.add(m.id);
         try {
-          await api('browserCheck', {
+          Object.assign(m,{actionState:'Executing',approvedAt:now()});persist(r);
+          const report=await api('browserCheck', {
             room: r.id, key: m.browserKey, project: p.id, draft: m.browserDraft,
             plan: req.args, confirm: true, oneOff: true,
           });
-          m.executed = true;
+          Object.assign(m,{executed:true,actionState:report.ok?'Completed':'Failed',actionAt:now()});
           persist(r);
           return {};
+        } catch(e) {
+          Object.assign(m,{actionState:'Failed',actionAt:now()});persist(r);throw e;
         } finally {
           closed.delete(m.id);
         }
@@ -1602,7 +1653,8 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       jobs.set(r.id, true);
       notify();
       try {
-        let result;
+        Object.assign(m,{actionState:'Executing',approvedAt:now()});persist(r);
+        let result, failed=false;
         if(req.tool==='workspace.command'&&m.consoleKey){
           must(m.consoleKey===p.workspaceKey&&consoleAllowed(p),'Console permissions changed.');
           const ctl=new AbortController();
@@ -1610,6 +1662,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
           const batch=activeDraft(r,p,{},get)?.batch;
           try{
             const value=isMac(p.root)?await mac(p,'console',{line:req.args.line,batch},ctl.signal):await consoleRun(p,batch,req.args.line,ctl.signal);
+            failed=!value.ok;
             result='Snapshot '+value.snapshot+'\n'+value.text;
           }finally{activeControllers.delete(r.id)}
         }else if (isMac(p?.root) && req.tool.startsWith('macFreeCAD.')) {
@@ -1637,13 +1690,20 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
             must(req.tool === 'googleDocs.read' && !prefix, 'Google Docs read unavailable.');
             result = await readGoogle(google(), c, req.args);
             must(connections.includes(c), 'Google Docs disconnected during the read.');
-          } else result = await mcp(c, origin, saveConnections, { request: req, readMcp });
+          } else {
+            result = await mcp(c, origin, saveConnections, { request: req, readMcp });
+            if(typeof result==='string') failed=!!JSON.parse(result).error;
+          }
           must(typeof result === 'string', 'Reconnect the MCP server.');
         }
-        m.executed = true;
+        Object.assign(m,{executed:true,actionState:failed?'Failed':'Completed',actionAt:now()});
         r.messages.push({ by: 'tool', id: uid(), at: now(), text: req.tool + '\n' + result });
         persist(r);
         return {};
+      } catch(e) {
+        Object.assign(m,{actionState:'Failed',actionAt:now()});
+        if(!req.tool.startsWith('files.')) m.executed=true;
+        persist(r);throw e;
       } finally {
         closed.delete(m.id);
         jobs.delete(r.id);

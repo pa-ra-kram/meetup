@@ -227,10 +227,11 @@ export async function mcp(c, origin, save, params = {}) {
         name: params.request.tool.slice(c.name.length + 1),
         arguments: params.request.args,
       });
-      return JSON.stringify({
-        error: result.isError || false,
-        content: result.content.filter((e) => e.type === 'text'),
-      }).slice(0, 80000);
+      const content=result.content.filter(e=>e.type==='text');
+      const serialized=JSON.stringify({error:result.isError||false,content});
+      if(serialized.length<=80000) return serialized;
+      return JSON.stringify({error:result.isError||false,truncated:true,
+        content:[{type:'text',text:content.map(e=>e.text).join('\n').slice(0,12000)}]});
     }
     const tools = [];
     let cursor;

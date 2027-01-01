@@ -52,6 +52,12 @@ export function Schedule({
           <pre>{s.task || JSON.stringify(s.plan || 'Tests and build', null, 2)}</pre>
         </details>
       )}
+      {s && ['Pending review','Unavailable','Failed','Interrupted','Needs attention'].includes(s.result) &&
+        <button disabled={room.busy} onClick={async()=>{
+          if(!confirm('Run the saved job at the next idle opportunity? A participant task uses subscription quota.'))return;
+          try {fail('');await request('schedule',{runNow:true,confirm:true,finished:s.finished,key:project.workspaceKey})}
+          catch(e){fail((e as Error).message)}
+        }}>Run missed task now</button>}
       <select
         aria-label="Job"
         value={kind}

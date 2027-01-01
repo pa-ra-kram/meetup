@@ -22,7 +22,7 @@ export function Development({
     turns = messages.filter((m) => m.parent === user.id);
   const latest = turns.findLast((m) => m.patch),
     patch = latest?.patch;
-  const status = run.finished && patch && patch.state !== 'pending' ? patch.state : run.stage;
+  const status = !run.incomplete?.length && run.finished && patch && patch.state !== 'pending' ? patch.state : run.stage;
   const failed = run.finished && ['Interrupted', 'Needs attention'].includes(run.stage);
   const check = patch?.check;
   const reviews = reviewProgress(user, turns);
@@ -55,6 +55,7 @@ export function Development({
             {m.providerMs ? ' / provider ' + seconds(m.providerMs) : ''}
           </p>
         ))}
+        {run.incomplete?.length>0 && <p>Incomplete / {run.incomplete.join(', ')}. Changes / {patch?.state || 'none'}</p>}
         {failed && <p>Check the saved diff and working tree before continuing. No write was replayed.</p>}
       </details>
       {run.error && <span className="warning">{run.error}</span>}

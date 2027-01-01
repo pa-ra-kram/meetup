@@ -119,3 +119,30 @@ test('a browser schedule freezes the reviewed steps and never includes the activ
   assert.equal(ran.b.plan.steps, 'expect saved');
   assert.ok(!ran.b.draft);
 });
+
+test('retrying a missed run preserves the next repeat and cannot execute twice',async()=>{
+  const s={kind:'verify',key:'k',project:'p',repeat:1,at:1000,retryAt:100};
+  let calls=0;
+  const profile={rooms:[{id:'r',project:'p',schedule:s}],projects:[{id:'p',workspaceKey:'k',write:true}],
+    jobs:new Map(),persist(){},api(){calls++;return {ok:true}}};
+  await runDue(profile,110);await runDue(profile,120);
+  assert.equal(calls,1);assert.equal(s.at,1000);
+});
+test('branching preserves the last human recipient and skips scheduled work',async()=>{
+  const {actions}=await import('../actions.mjs');
+  const {route}=await import('../core.mjs');
+  const rooms=[];
+  const r={id:'base',messages:[{by:'user',targets:['chatgpt']},{id:'b',by:'user',scheduled:true,targets:['claude']}]};
+  await actions('branch',{id:'b'},r,{rooms,jobs:new Map(),persist(){}});
+  assert.deepEqual(route('continue',rooms[0].messages),['chatgpt']);
+});
+test('recent images are preferred and current references count once',async()=>{
+  const {imageContext}=await import('../core.mjs');
+  const m=id=>({id,files:[{image:'1234',name:id}]});
+  const history=['old','last','new'].map(m);
+  const {images,rows,omitted}=imageContext(history,m('new'),10);
+  assert.deepEqual(images.map(i=>i.name),['last','new']);
+  assert.equal(omitted,1);assert.equal(rows.length,2);
+  assert.match(rows[0].files[0].text,/omitted/);
+  assert.ok(history[0].files[0].image);
+});

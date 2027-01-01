@@ -29,6 +29,7 @@ async function fake(id, prompt, settings, images, signal, update, runtime = {}) 
         ? fs.readFileSync(join(runtime.dir, 'note.txt'), 'utf8')
         : undefined,
   });
+  if (id==='claude' && prompt.endsWith('PARTIAL_GROUP"}')) throw Error('Unavailable');
   if (runtime.mode==='plan' && prompt.endsWith('RETRY_REVIEW"}')) throw Error('Sign in');
   if (runtime.imageRequest) return {
     text: 'My visual proposal', visual: {name: id + '.png', mime: 'image/png', image: 'iVBORw0KGgo='}
@@ -2264,4 +2265,58 @@ test('checks cannot package mutated inputs',hostChecks,async()=>{
   assert.equal(out.ok,false);
   assert.match(out.text,/Source changed/);
   assert.equal(out.runs.length,1);
+});
+
+test('sequential and review passes see large current attachments exactly once', async()=>{
+  for(const mode of ['sequential','team']){
+    const {send}=await workspaceFixture('review');
+    const pos=calls.length;
+    await send('@chatgpt @claude Fix the feature',{mode,access:mode==='team'?'build':'discuss',
+      files:[{name:'brief.txt',text:'x'.repeat(185000)}]});
+    const c=await idle();
+    assert.equal(c.messages[2].status,'done',c.messages[2].error);
+    assert.equal(calls.length,pos+2);
+    assert.equal(calls.at(-1).prompt.split('brief.txt').length,2);
+  }
+});
+
+test('oversize text is refused before persistence or an edited turn replacement',async()=>{
+  const {send}=await workspaceFixture('review');
+  await send('@claude Original',{access:'discuss'});
+  const original=(await idle()).messages;
+  await assert.rejects(send('@claude replace',{access:'discuss',edit:original[0].id,
+    files:['a','b'].map(name=>({name,text:'x'.repeat(185000)}))}),/360 KB/);
+  assert.deepEqual((await idle()).messages,original);
+});
+
+test('one applied edit cannot hide an incomplete team run',async()=>{
+  const {send}=await workspaceFixture('trusted');
+  await send('@chatgpt @claude Fix PARTIAL_GROUP',{mode:'sequential',access:'build'});
+  const c=await idle();
+  assert.equal(c.messages[1].patch.state,'applied');
+  assert.equal(c.messages[0].run.stage,'Needs attention');
+  assert.equal((await api('state')).rooms.find(r=>r.id===room).work.needs,true);
+  assert.match((await api('handoff')).content,/Incomplete - claude/);
+});
+
+test('rejecting an obsolete request is durable and clears pending work',async()=>{
+  const {send}=await workspaceFixture('review');
+  await send('@chatgpt WRITE',{access:'discuss'});
+  const {id}=(await idle()).messages.at(-1);
+  await api('rejectTool',{id,confirm:true});
+  await shutdown();await launch();
+  assert.equal((await api('chat')).messages.at(-1).actionState,'Rejected');
+  assert.deepEqual((await api('state')).rooms.find(r=>r.id===room).work.pending,[]);
+  await assert.rejects(api('tool',{id,approved:true}),/available/);
+});
+
+test('native session preview predicts a matching plan session',async()=>{
+  const {send}=await workspaceFixture('review');
+  await api('preferences',{devSessions:true});
+  await send('@claude First',{access:'plan'});await idle();
+  const preview=await api('context',{text:'@claude Next',access:'plan'});
+  assert.equal(preview.resumed,true);
+  await send('@claude Next',{access:'plan'});await idle();
+  assert.equal(calls.at(-1).runtime.resume,'fixture-123');
+  assert.equal(preview.prompt,calls.at(-1).prompt);
 });

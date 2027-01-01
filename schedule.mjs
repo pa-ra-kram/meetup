@@ -43,16 +43,20 @@ export function scheduleCheck(r, p, b, now = Date.now()) {
 }
 // Mark the occurrence consumed before launch. Never replay interrupted commands.
 export async function runDue({ rooms, projects, jobs, persist, api, scheduledTurn }, now = Date.now()) {
-  const r = rooms.find((r) => r.schedule?.at && r.schedule.at <= now && !jobs.has(r.id));
+  const r = rooms.find((r) => (r.schedule?.retryAt || (r.schedule?.at && r.schedule.at <= now)) && !jobs.has(r.id));
   if (!r) return;
   const s = r.schedule,
     p = projects.find((p) => p.id === r.project);
   if (!p?.write || r.archived || !s.key || p.workspaceKey !== s.key || p.id !== s.project) {
+    delete s.retryAt;
     Object.assign(s, { at: null, result: 'Access changed', finished: now });
     persist(r);
     return;
   }
-  s.at = s.repeat ? s.at + (Math.floor((now - s.at) / (s.repeat * day)) + 1) * s.repeat * day : null;
+  if (!s.retryAt || (s.at && s.at<=now)) s.at = s.repeat ? s.at + (Math.floor((now - s.at) / (s.repeat * day)) + 1) * s.repeat * day : null;
+  delete s.retryAt;
+  delete s.finished;
+  delete s.snapshot;
   s.started = now;
   s.result = 'Checking';
   persist(r);

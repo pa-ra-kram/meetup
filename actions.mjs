@@ -117,6 +117,7 @@ export async function actions(
       delete m.run;
       delete m.receipt;
       delete m.requestId;
+      if (m.scheduled) delete m.targets;
       delete m.scheduled;
       delete m.request;
       delete m.patch;

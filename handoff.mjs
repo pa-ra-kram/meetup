@@ -39,6 +39,8 @@ export function handoffNote(r, p, connections) {
     'Participants - ' + m.targets.join(', '),
     'Elapsed - ' + Math.round((m.run.finished - m.run.started) / 1000) + ' seconds',
   ];
+  for(const turn of turns.filter(t=>['failed','stopped'].includes(t.status)))
+    lines.push('Incomplete - '+turn.by+' / '+(turn.role||'reply')+' / '+turn.status);
   if (latest?.checkout?.head) lines.push('Starting checkout - ' + latest.checkout.head);
   if (patch) {
     lines.push(

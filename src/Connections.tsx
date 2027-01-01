@@ -62,7 +62,7 @@ export function Connections({
           connect={() =>
             act(async () => {
               const result = await api('connectGoogle');
-              editField('urlToOpen', result.url);
+              editField('pendingId','');editField('urlToOpen', result.url);
             })
           }
         />
@@ -107,6 +107,7 @@ export function Connections({
                   )
                     return;
                   const result = await api('reconnect', { id: c.id, confirm: true });
+                  editField('pendingId',c.id);
                   editField('urlToOpen', result.url || '');
                   if (!result.url) toast('Reconnected');
                 })
@@ -127,7 +128,7 @@ export function Connections({
           </IconButton>
         </div>
       ))}
-      {form.urlToOpen &&
+      {form.urlToOpen && (!form.pendingId || connections.some(c=>c.id===form.pendingId && c.notice==='Sign-in pending')) &&
         !(state.google?.connected && form.urlToOpen.startsWith('https://accounts.google.com/')) && (
           <a href={form.urlToOpen} target="_blank" rel="noreferrer">
             Complete sign-in in a new tab
@@ -212,7 +213,7 @@ export function Connections({
                       revision: item.revision,
                       confirm: true,
                     });
-                    setForm({ groups: form.groups, urlToOpen: res.url });
+                    setForm({ groups: form.groups, pendingId:res.pendingId, urlToOpen: res.url });
                     if (!res.url) toast('Connected. Enable this server in Project settings.');
                   })
                 }
@@ -284,7 +285,7 @@ export function Connections({
                 const res = await api('connect', {
                   config: { ...form, args: JSON.parse(form.args) },
                 });
-                if (res.url) setForm({ urlToOpen: res.url });
+                if (res.url) setForm({ pendingId:res.pendingId, urlToOpen: res.url });
                 else {
                   setForm({});
                   toast('Connected');

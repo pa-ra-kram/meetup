@@ -1229,7 +1229,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                         disabled={m.executed || cur.busy}
                         onClick={() => tools(m)}
                       >
-                        {m.executed ? 'Completed' : 'Review'} {m.request.tool}
+                        {m.executed ? m.actionState || 'Completed' : m.actionState==='Failed'?'Retry':'Review'} {m.request.tool}
                         <ChevronRight />
                       </button>
                     )}
@@ -2368,6 +2368,9 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                     shared on the next mention.
                   </p>
                   <h3>{form.request.tool}</h3>
+                  <button disabled={working} onClick={()=>act(async()=>{
+                    await action('rejectTool',{id:form.id,confirm:true});close();
+                  })}>Reject request</button>
                   {form.consoleKey&&<p>Run on a disposable copy including the current draft. Output goes to chat. No network or write-back.</p>}
                   {form.historyRequest && <>
                     <p>Search for {String(form.request.args.q || 'recent messages')}. Choose another project only when you want to share its history here. Approval saves up to 10 excerpts in this chat for future participants.</p>

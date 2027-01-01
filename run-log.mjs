@@ -10,20 +10,22 @@ export function workSummary(r, busy) {
   const patch = turns.findLast((m) => m.patch)?.patch;
   const state = busy
     ? run?.stage || 'Running'
+    : run?.incomplete?.length ? run.stage
     : patch && patch.state !== 'pending'
       ? patch.state
       : run?.stage;
+  const blocked = r.schedule?.result==='Pending review' && (awaiting.length || r.draftId);
   const needs = awaiting.length || ['Paused', 'Needs attention', 'Interrupted'].includes(state);
   return {
     id: user?.id,
     at: user?.at,
     stage:
       !busy && r.schedule?.result && r.schedule.finished >= (run?.finished || 0)
-        ? r.schedule.result
+        ? (r.schedule.result==='Pending review' && !blocked ? 'Skipped / ready to retry' : r.schedule.result)
         : state || (r.schedule?.at ? 'Scheduled' : 'Finished'),
     lead: user?.targets[0],
     pending: awaiting.map((m) => m.id),
-    needs: !!needs || ['Failed', 'Interrupted', 'Access changed', 'Unavailable', 'Pending review'].includes(r.schedule?.result),
+    needs: !!needs || !!blocked || ['Failed', 'Interrupted', 'Access changed', 'Unavailable','Needs attention'].includes(r.schedule?.result),
     device: run?.device,
     closed: run?.finished,
   };
