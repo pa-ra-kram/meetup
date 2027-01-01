@@ -43,6 +43,9 @@ async function fake(id, prompt, settings, images, signal, update, runtime = {}) 
     fs.writeFileSync(join(runtime.dir, 'note.txt'), 'Repaired');
     return { text: 'Repaired' };
   }
+  if (runtime.routing && !calls.at(-2)?.runtime.routing && JSON.parse(prompt.split('\n').at(-1)).newHumanMessage.endsWith('WAIT_ROUTING')) {
+    await new Promise((resolve, reject) => signal.addEventListener('abort', () => reject(Error('paused'))));
+  }
   if (runtime.routing) return { text: prompt.includes('UNCLEAR') ? 'unexpected response' : 'BUILD' };
   if (runtime.mode === 'build' && prompt.endsWith('REVISE"}')) {
     fs.writeFileSync(join(runtime.dir, 'note.txt'), 'Revised');
@@ -70,6 +73,9 @@ async function fake(id, prompt, settings, images, signal, update, runtime = {}) 
   if (prompt.endsWith('PLAN_LOOKUP"}'))
     return { text: '```meetup\n{"tool":"lookup.echo","args":{}}\n```' };
   if (prompt.endsWith('WRITE"}')) return { text: fixture };
+  if (prompt.endsWith('CHECK_BROWSER"}')) return {
+    text: '```meetup\n{"tool":"workspace.browser","args":{"entry":"index.html","steps":"expect Saved"}}\n```'
+  };
   if (prompt.endsWith('AUTH_ERROR"}')) throw Error('Sign in with claude auth login in Terminal on the Meetup host.');
   if (prompt.endsWith('FAIL"}')) throw Error('Unavailable');
   if (prompt.endsWith('SUGGEST"}'))
@@ -809,8 +815,9 @@ test('Auto respects permissions, manual overrides, stale settings, independent o
   );
   assert.deepEqual((await send(text, { workspaceKey: next.workspaceKey, note: true })).targets, []);
   assert.equal(fs.readFileSync(file, 'utf8'), 'Original');
+  const otherFolder = fs.mkdtempSync(join(tmp, 'other-'));
   await assert.rejects(
-    api('project', { project: { ...next, root }, confirmFolder: next.root }),
+    api('project', { project: { ...next, root: otherFolder }, confirmFolder: next.root }),
     /Confirm access/,
   );
 });
@@ -2123,4 +2130,100 @@ test('login checks skip project context and resolve previous failures across roo
     assert.equal((await api('context', { text: other, access: 'auto' })).access, 'plan');
   }
   assert.equal((await api('context', { text, access: 'plan' })).access, 'plan');
+});
+
+test('permission rotation keeps the brief and rejects stale edits, folder replacement isolates it', async () => {
+  const { project } = await workspaceFixture('review');
+  const item = { kind: 'memory', text: 'original folder only', name: 'Note' };
+  await api('knowledge', { ...item, key: project.workspaceKey, version: 0 });
+  let current = project;
+  for (const permission of ['trusted', 'read', 'review']) {
+    current = await api('project', { project: { ...current, permission }, confirmFolder: project.root });
+    assert.notEqual(current.workspaceKey, project.workspaceKey);
+    assert.equal((await api('brief')).entries[0]?.text, item.text);
+    await assert.rejects(api('knowledge', { ...item, key: project.workspaceKey, version: 1 }), /changed/);
+  }
+  await shutdown();
+  await launch();
+  assert.equal((await api('brief')).entries.length, 1);
+  const root = fs.mkdtempSync(join(tmp, 'other-'));
+  const changed = await api('project', { project: { ...current, root }, confirmFolder: root });
+  assert.equal((await api('brief')).entries.length, 0);
+  await api('project', { project: { ...changed, libraryKey: project.workspaceKey } });
+  assert.equal((await api('brief')).entries.length, 0);
+});
+
+test('a branch never replays a schedule, old receipt or paused work after reload', async () => {
+  const { project, send } = await workspaceFixture('review');
+  const requestId = '11111111-1111-1111-1111-111111111111';
+  await send('@claude WAIT', { access: 'discuss', requestId });
+  const id = (await api('chat')).messages[0].id;
+  await api('control', { id, kind: 'pause' });
+  await idle();
+  await api('schedule', {
+    confirm: true, key: project.workspaceKey, at: Date.now() + 3600000, repeat: 1,
+    kind: 'plan', task: 'Inspect the code', useQuota: true, by: 'claude',
+  });
+  const fork = (await api('branch', { id })).id;
+  await shutdown();
+  await launch();
+  const branch = await api('chat', { room: fork });
+  assert.equal(branch.schedule, undefined);
+  assert.equal(branch.messages[0].run, undefined);
+  assert.equal(branch.messages[0].requestId, undefined);
+  assert.equal((await api('chat')).schedule.kind, 'plan');
+  await assert.rejects(api('resumeRun', { room: fork, id, confirm: true }), /changed/);
+});
+
+test('resume retains one-turn model and effort after restart', async () => {
+  const { send } = await workspaceFixture('review');
+  await send('@claude WAIT', { access: 'discuss', once: { models: { claude: 'chosen' }, effort: { claude: 'medium' } } });
+  const id = (await api('chat')).messages[0].id;
+  await api('control', { id, kind: 'pause' });
+  await idle();
+  await shutdown();
+  await launch();
+  await api('resumeRun', { id, confirm: true });
+  const last = (await idle()).messages.at(-1);
+  assert.equal(last.model, 'chosen');
+  assert.equal(last.effort, 'medium');
+});
+
+test('a one-off browser approval runs once and leaves saved steps alone',
+  { skip: process.env.MEETUP_BROWSER_TEST !== '1' }, async () => {
+    const { project, send } = await workspaceFixture('review');
+    fs.writeFileSync(join(project.root, 'index.html'), '<p>Saved plan</p>');
+    const plan = { entry: 'index.html', steps: 'expect Saved plan' };
+    await api('browserCheck', { project: project.id, key: project.workspaceKey, plan, confirm: true });
+    await send('@claude CHECK_BROWSER', { access: 'plan' });
+    const m = (await idle()).messages.at(-1);
+    assert.equal(m.request.tool, 'workspace.browser');
+    const args = { id: m.id, approved: true };
+    const results = await Promise.allSettled([api('tool', args), api('tool', args)]);
+    assert.equal(results.filter(v => v.status === 'fulfilled').length, 1);
+    await assert.rejects(api('tool', args), /no longer/);
+    const c = await api('chat');
+    assert.equal(c.browserPlan.steps, plan.steps);
+    assert.equal(c.messages.filter(m => m.browserResult).length, 2);
+  });
+
+test('pausing or revising during Auto routing re-evaluates the request without automatic apply', async () => {
+  for (const kind of ['pause', 'revise']) {
+    const { send, file } = await workspaceFixture('trusted');
+    await send('@claude Could you tackle remaining work for me? WAIT_ROUTING');
+    const original = (await api('chat')).messages[0];
+    assert.equal(original.run.stage, 'Routing');
+    await api('control', { id: original.id, kind, text: 'Use the other colour' });
+    if (kind === 'pause') {
+      await idle();
+      await api('resumeRun', { id: original.id, confirm: true });
+    }
+    const chat = await idle();
+    const next = chat.messages.at(-2);
+    assert.equal(next.automatic, true);
+    assert.equal(next.autoApply, false);
+    assert.equal(next.access, 'build');
+    assert.equal(fs.readFileSync(file, 'utf8'), 'Original');
+    assert.equal(chat.messages.at(-1).patch.state, 'pending');
+  }
 });

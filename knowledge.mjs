@@ -44,7 +44,7 @@ export function checkout(root) {
   }
 }
 export function projectLibrary(get, save) {
-  const key = (p) => 'library/' + p.id + '/' + (p.workspaceKey || 'legacy');
+  const key = (p) => 'library/' + p.id + '/' + (p.libraryKey || p.workspaceKey || 'legacy');
   const load = (p) => get(key(p), { version: 0, entries: [] });
   const shelf = () => get('skills', []);
   function update(p, b, rooms) {

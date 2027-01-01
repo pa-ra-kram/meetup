@@ -2132,7 +2132,9 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                     V(v => ({ ...v, root, console:false, milestones:'', permission:'read', autoCheck:false, autoRepair:false,
                       connections:(v.connections || []).filter((id:string) => id !== 'mac-freecad') }))} />
                   {!macProject && field('root', lan ? 'Homeserver folder' : 'Local folder', 0, '/Users/.../project')}
-                  <ProjectAccess form={form} editField={editField} permissions={permissions} macProject={!!macProject} macFolder={macFolder} />
+                  <ProjectAccess owner={profileId === 'default'}
+                    moving={!!form.id && projects.find(p => p.id === form.id)?.root !== (form.root || '').trim()}
+                    form={form} editField={editField} permissions={permissions} macProject={!!macProject} macFolder={macFolder} />
 {field('github', 'GitHub repository', 0, 'https://github.com/...')}
                   {field('notion', 'Notion page', 0, 'https://app.notion.com/...')}
                   {projectConnections.length > 0 && (

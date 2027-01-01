@@ -94,8 +94,18 @@ export async function actions(
   }
   if (action === 'branch') {
     check(message);
+    // Copy conversational preferences and decisions, never pending work,
+    // scheduled actions, import identity or approvals from the source.
     const fork = {
-      ...r,
+      project: r.project,
+      rules: r.rules,
+      decisions: structuredClone(r.decisions),
+      preference: structuredClone(r.preference),
+      continueLast: r.continueLast,
+      autoCompact: r.autoCompact,
+      budget: r.budget,
+      persistent: r.persistent,
+      devSessions: r.devSessions,
       id: randomUUID(),
       title: b.title?.trim() || 'Branch of ' + r.title,
       archived: false,
@@ -103,9 +113,11 @@ export async function actions(
       updated: Date.now(),
       messages: structuredClone(r.messages.slice(0, r.messages.indexOf(message) + 1)),
     };
-    delete fork.compact;
-    delete fork.draftId;
     for (const m of fork.messages) {
+      delete m.run;
+      delete m.receipt;
+      delete m.requestId;
+      delete m.scheduled;
       delete m.request;
       delete m.patch;
       delete m.scope;

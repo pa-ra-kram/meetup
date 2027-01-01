@@ -364,7 +364,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       .sort((a, b) => b.updated - a.updated),
   });
   const activeControllers = new Map();
-  async function reply(r, user, order, mode, past, defaultsForTurn) {
+  async function reply(r, user, order, mode, past, defaultsForTurn, routingSource) {
     const replies = order.map((by) => ({
       by,
       id: uid(),
@@ -386,8 +386,9 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       persist(r);
       const choices = await taskChoices(first.by, 'routine', defaultsForTurn, discover);
       const signal = signalGroup.get(first.id).signal;
-      const resolved = !signal.aborted && await interpret(infer, user, past, project, choices, signal);
+      const resolved = !signal.aborted && await interpret(infer, routingSource || user, past, project, choices, signal);
       user.routingMs=now()-user.routingStarted;
+      if (signal.aborted && !resolved) user.routingInterrupted = true;
       user.access = resolved || (user.access === 'build' ? 'build' : 'plan');
       user.autoApply = false;
       first.activity.push((resolved ? 'Auto selected ' : 'Routing unavailable. Using ') + user.access);
@@ -955,11 +956,15 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       must(order.length && order.every(id=>id==='chatgpt'||id==='gemini'),
         'Choose ChatGPT or Gemini for images. Ask Claude to review the result separately.');
     }
-    const choice = workspaceMode(b, previous, project, order);
+    // Re-evaluate an interrupted routing decision using the human request,
+    // not the synthetic resume text (which includes instructions to inspect).
+    const interrupted = previousRun && previous.find(m => m.id === previousRun && m.routingInterrupted);
+    const routingSource = interrupted && interrupted.run.halt === 'pause' ? interrupted : undefined;
+    const choice = interrupted ? { access: 'discuss', automatic: true } : workspaceMode(b, previous, project, order);
     const { access, automatic } = choice;
     if(b.mode==='worktrees')must(order.length>1&&access==='build'&&!b.flow&&!b.blind&&!b.independent&&!b.delegation&&!r.draftId,'Parallel worktrees require multiple writers, Build and a clean draft selection.');
     const autoApply = !schedule && !previousRun && choice.autoApply && (!r.draftId || !!b.blind);
-    const interpret = needsInterpretation(b, choice, project, order);
+    const interpret = !!interrupted || needsInterpretation(b, choice, project, order);
     if (isMac(project?.root) && order.length && (interpret || access !== 'discuss')) {
       must(bridge?.info().online, 'Mac offline. Reconnect it before sending a workspace request.');
       must(!b.delegation, 'Delegation is disabled on the Mac companion.');
@@ -1026,7 +1031,10 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     user.targets = order;
     user.mode = b.mode;
     if(schedule) user.scheduled=true;
-    if(order.length)user.run=startRun(user,project,previousRun);
+    if (order.length) {
+      user.run = startRun(user, project, previousRun);
+      if (b.once) user.run.once = { models: b.once.models, effort: b.once.effort };
+    }
     user.blind = !!b.blind;
     const compact = autoSummary(r, past, user);
     if (compact) r.compact = compact;
@@ -1045,7 +1053,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     persist(r);
     if (order.length) {
       jobs.set(r.id, true);
-      reply(r, user, order, b.mode || 'team', past, choices).catch(error=>{
+      reply(r, user, order, b.mode || 'team', past, choices, routingSource).catch(error=>{
         for(const m of r.messages) if(m.parent===user.id && ['running','pending'].includes(m.status))
           Object.assign(m,{status:'failed',error:error.message});
         if(user.run) Object.assign(user.run,{stage:'Needs attention',finished:now()});
@@ -1063,7 +1071,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
           try {
             const text=order.map(id=>'@'+id).join(' ')+' Revise the preceding task. This instruction overrides the prior objective: '+user.run.change;
             if(projectOf(r)!==project||project?.workspaceKey!==user.workspaceKey)throw Error('Workspace changed.');
-            send(r,{text,mode:user.mode,flow:user.flow,access:user.access,once:choices,workspaceKey:user.workspaceKey,expected:order,files:[]},[],user.id);
+            send(r,{text,mode:user.mode,flow:user.flow,access:user.routingInterrupted ? 'auto' : user.access,once:choices,workspaceKey:user.workspaceKey,expected:order,files:[]},[],user.id);
           }catch(e){Object.assign(user.run,{stage:'Needs attention',error:e.message});}
         }
         persist(r);
@@ -1151,6 +1159,11 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         must(!existing?.workspaceKey, 'Choose a project permission.');
         p.write = !!p.write;
       }
+      // Only the server chooses the library. Same-folder permission changes
+      // invalidate old grants while keeping the original brief and its versions.
+      p.libraryKey = existing && existing.root === p.root
+        ? existing.libraryKey || existing.workspaceKey || p.workspaceKey
+        : p.workspaceKey;
       p.autoCheck =
         (p.autoCheck === true || (isMac(p.root) && p.permission==='trusted')) &&
         p.write &&
@@ -1375,7 +1388,8 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
             ' Resume the paused task from the preceding request. Check current files and draft first. Do not repeat completed actions. No publication.',
           mode: last.mode,
           flow: last.flow,
-          access: last.access,
+          access: last.routingInterrupted ? 'auto' : last.access,
+          once: last.run.once,
           expected: last.targets,
           workspaceKey: last.workspaceKey,
           files: [],
@@ -1396,7 +1410,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       try{
         const out=!plan.site&&isMac(p.root)?await mac(p,'browserCheck',{plan,batch},ctl.signal):await runBrowser(p,batch,plan,ctl.signal,origin);
         const {screenshot,text,...browserResult}=out;
-        if(!b.scheduled)r.browserPlan=plan;
+        if (!b.scheduled && !b.oneOff) r.browserPlan = plan;
         r.messages.push({id:uid(),by:'tool',at:now(),historical:true,browserResult,
           text:'Browser '+(out.ok?'passed':'failed')+' / '+(out.site||out.snapshot)+'\n'+text});
         r.updated=now();persist(r);return out;
@@ -1536,8 +1550,18 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       );
       if(req.tool==='workspace.browser'&&m.browserKey){
         must(b.approved===true&&m.browserKey===p.workspaceKey&&m.browserDraft===(r.draftId||'')&&!req.args.site,'Review the request and current draft first.');
-        await api('browserCheck',{room:r.id,key:m.browserKey,project:p.id,draft:m.browserDraft,plan:req.args,confirm:true});
-        m.executed=true;persist(r);return {};
+        closed.add(m.id);
+        try {
+          await api('browserCheck', {
+            room: r.id, key: m.browserKey, project: p.id, draft: m.browserDraft,
+            plan: req.args, confirm: true, oneOff: true,
+          });
+          m.executed = true;
+          persist(r);
+          return {};
+        } finally {
+          closed.delete(m.id);
+        }
       }
       if (req.tool === 'files.write' && !b.revision) return fileAction(p, req);
       must(b.approved === true, 'Review the request first.');
