@@ -55,3 +55,17 @@ test('a snapshot with Finder metadata restores real chat archives and refuses un
   assert.throws(() => snapshot(home, copies), /Unexpected chat backup/);
   assert.equal(fs.readdirSync(copies).length, 1);
 });
+
+test('the workspace copy includes all application, frontend and test sources', async () => {
+  const { readTree } = await import('../workspace.mjs');
+  const root = fs.realpathSync(join(import.meta.dirname, '..'));
+  const copy = readTree(root, true);
+  for (const dir of ['', 'src', 'test']) {
+    for (const file of fs.readdirSync(join(root, dir))) {
+      if (!/\.(?:mjs|tsx?|css|html|svg)$/.test(file)) continue;
+      const name = join(dir, file);
+      assert.ok(copy.has(name), name + ' is missing from the workspace. Check size and path limits.');
+    }
+  }
+  for (const name of ['server.mjs', 'build.mjs', 'src/app.tsx', 'package.json']) assert.ok(copy.has(name), name);
+});
