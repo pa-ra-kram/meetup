@@ -239,6 +239,22 @@ function relativeTarget(root, name) {
   }
   return path;
 }
+// Classify an interrupted write by checking every affected file, including
+// newly created files that should be absent after undo. Never replay a write.
+export function inspectWrite(project, batch) {
+  if (!batch?.changes?.length || project.id!==batch.project || !project.root ||
+      folder(project.root)!==batch.root || project.root!==batch.root) throw Error('Project changed.');
+  let original = true, applied = true;
+  for (const change of batch.changes) {
+    const path = relativeTarget(batch.root,change.name);
+    const current = fs.lstatSync(path,{throwIfNoEntry:false})
+      ? fileAction(project,{tool:'files.read',args:{path:change.name}}) : null;
+    original &&= current === change.old;
+    applied &&= current === change.body;
+  }
+  return applied ? 'applied' : original ? 'original' : 'mixed';
+}
+
 export function showPatch(batch, reverse = false) {
   return batch.changes
     .map((c) => {

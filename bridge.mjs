@@ -104,15 +104,16 @@ export function createBridge(digest, changed = () => {}, revoke = () => {}) {
       const abort = () => finish(Error('Stopped'));
       const timer = setTimeout(
         () => finish(Error('Mac timed out. Check the checkout before retrying.')),
-        op === 'verifyDraft' ? 1400000 : op === 'turn' ? 960000 : ['check','console','browserCheck'].includes(op) ? 420000 : 60000,
+        op === 'verifyDraft' ? 1400000 : op === 'turn' ? 960000 : ['check','console','browserCheck'].includes(op) ? 420000 : (op==='apply' || op.startsWith('git')) ? 240000 : 60000,
       ).unref();
-      function finish(error, value) {
+      function finish(error, value, answered=false) {
         const sent = jobs.get(id)?.sent;
         if (!jobs.delete(id)) return;
         if (sent && online()) changed();
         clearTimeout(timer);
         clearTimeout(heartbeat);
         signal?.removeEventListener('abort', abort);
+        if(error && op==='apply' && sent && !answered) error.uncertain=true;
         if (error) reject(error);
         else resolve(value);
       }
@@ -226,7 +227,7 @@ export function createBridge(digest, changed = () => {}, revoke = () => {}) {
     touch();
     job.renew();
     if (body.kind === 'progress') job.progress?.(body.text, body.activity);
-    else if (body.kind === 'result') job.finish(body.error ? Error(String(body.error)) : null, body.value);
+    else if (body.kind === 'result') job.finish(body.error ? Error(String(body.error)) : null, body.value,true);
     else throw Error('Invalid message.');
     return {};
   }

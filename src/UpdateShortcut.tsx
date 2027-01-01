@@ -35,7 +35,7 @@ export function UpdateShortcut({ preview, load, disabled, install, pending = fal
         <button type="button" className="primary" disabled={disabled} onClick={() => install(update)}>
           {pending ? 'Apply, verify and restart' : 'Verify and restart'}
         </button>
-      </> : <small>Installer or dependency changes require npm run deploy.</small>}
+      </> : <small>Installer or dependency changes require a manual update on the host.</small>}
     </div>
   );
 }

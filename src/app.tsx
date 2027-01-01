@@ -591,13 +591,13 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
       open(key, {
         developerMode: developer,
         profile: settings.profile,
-        memory: settings.memory,
+        memory: settings.memory, memoryVersion:settings.memoryVersion,
         imports: settings.imports,
         name: settings.name,
       });
   };
   const book = (m: Obj) =>
-    open('Remember', { memory: (settings.memory ? settings.memory + '\n\n' : '') + m.text });
+    open('Remember', { memoryVersion:settings.memoryVersion, memory: (settings.memory ? settings.memory + '\n\n' : '') + m.text });
   const list = rooms.filter((x) => !!x.archived === archive);
   const recent = list.filter(r => archive || !expanded.includes(r.project));
   const projectAccess = project?.root ? permissions[project.permission] || 'Ask each turn' : '';
@@ -704,7 +704,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
       let appliedHere = false;
       try {
         if (proposal) {
-          await action('patch', { id: proposal, confirm: true, reverse: false });
+          await action('patch', { id: proposal, confirm: true, reverse: false, grant:form.grant });
           appliedHere = true;
           close();
         }
@@ -746,6 +746,11 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     const openChange = ['pending', 'applied'].includes(m.patch.state);
     return (
       <div className="pills">
+        {m.patch.state==='uncertain' && show!=='more' &&
+          <button disabled={cur.busy || working} onClick={()=>act(async()=>{
+            const result=await action('reconcile',{id:m.id,key:project?.workspaceKey});
+            close();toast('Checked files / '+result.state);
+          })}>Check interrupted write</button>}
         {show !== 'more' && (openChange ? (
           <button disabled={cur.busy} onClick={() => inspectChanges(m.id)}>
             {m.patch.state === 'pending' ? 'Review changes' : 'Review undo'} ({m.patch.files.length})
@@ -1188,6 +1193,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                           )}
                       </div>
                     )}
+                    {m.patch?.gitWarning && <p className="warning">{m.patch.gitWarning}</p>}
                     {m.patch && (
                       <div className="changeCard">
                         <div>
@@ -1643,7 +1649,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                             <pre>{form.update.diff}</pre>
                           </details>
                           {form.update.blocked ? (
-                            <div className="warning">Installer or dependency changes require npm run deploy from the checkout.</div>
+                            <div className="warning">Installer or dependency changes require a manual update on the host.</div>
                           ) : (
                             <>
                               <p>Tests and builds saved files, backs up the database and restarts all profiles.
@@ -2412,7 +2418,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                   disabled={
                     working ||
                     (modal === 'Review action' && form.historyRequest && !form.revision) ||
-                    (modal === 'Review changes' && (form.needsCheck || form.conflict))
+                    (modal === 'Review changes' && (form.needsCheck || form.conflict || form.inactive))
                   }
                   onClick={() =>
                     act(async () => {
@@ -2441,7 +2447,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                         return;
                       } else if (modal === 'Review changes') {
                         try {
-                          await action('patch', { id: form.id, confirm: true, reverse: form.reverse });
+                          await action('patch', { id: form.id, confirm: true, reverse: form.reverse, grant:form.grant });
                         } catch (e) {
                           open('Review changes', { id: form.id, ...(await action('patch', { id: form.id })) });
                           throw e;

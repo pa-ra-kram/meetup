@@ -62,7 +62,7 @@ export async function runDue({ rooms, projects, jobs, persist, api, scheduledTur
   persist(r);
   try {
     if (s.kind === 'plan' || s.kind === 'build') {
-      if (r.draftId || r.messages.some((m) => m.patch?.state === 'pending' || (m.request && !m.executed))) {
+      if (r.draftId || r.messages.some((m) => ['pending','uncertain'].includes(m.patch?.state) || (m.request && !m.executed))) {
         s.result = 'Pending review';
         s.finished = Date.now();
         persist(r);

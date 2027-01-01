@@ -2,7 +2,7 @@
 export function workSummary(r, busy) {
   const user = r.messages.findLast((m) => m.by === 'user' && m.targets?.length);
   const awaiting = r.messages.filter(
-    (m) => !m.historical && ((m.request && !m.executed) || m.patch?.state === 'pending'),
+    (m) => !m.historical && ((m.request && !m.executed) || ['pending','uncertain'].includes(m.patch?.state)),
   );
   if (!user && !awaiting.length && !busy && !r.schedule) return;
   const run = user?.run;
@@ -15,7 +15,7 @@ export function workSummary(r, busy) {
       ? patch.state
       : run?.stage;
   const blocked = r.schedule?.result==='Pending review' && (awaiting.length || r.draftId);
-  const needs = awaiting.length || ['Paused', 'Needs attention', 'Interrupted'].includes(state);
+  const needs = patch?.gitWarning || awaiting.length || ['Paused', 'Needs attention', 'Interrupted'].includes(state);
   return {
     id: user?.id,
     at: user?.at,

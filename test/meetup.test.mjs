@@ -1569,8 +1569,9 @@ test('Auto selects Plan for Notion inspection and requires approval for each MCP
     name: 'lookup', command: process.execPath, args: [join(import.meta.dirname, 'fixture.mjs')],
   } });
   const connection = (await api('state')).connections.find(c => c.name === 'lookup');
-  const setParticipants = mcpParticipants => api('project', {
-    project: { ...project, connections: [connection.id], mcpParticipants },
+  let current=project;
+  const setParticipants = async mcpParticipants => current=await api('project', {
+    project: { ...current, connections: [connection.id], mcpParticipants },
   });
   await setParticipants(['chatgpt']);
   const ask = async () => {
@@ -2319,4 +2320,64 @@ test('native session preview predicts a matching plan session',async()=>{
   await send('@claude Next',{access:'plan'});await idle();
   assert.equal(calls.at(-1).runtime.resume,'fixture-123');
   assert.equal(preview.prompt,calls.at(-1).prompt);
+});
+
+test('stale forms cannot overwrite a newer project or profile memory',async()=>{
+  const {project}=await workspaceFixture('review');
+  await api('memory',{project:true,text:'new decision'});
+  await assert.rejects(api('project',{project:{...project,title:'Renamed'}}),/settings changed/);
+  const prior=(await api('state')).settings;
+  await api('memory',{text:'preserve new context'});
+  await assert.rejects(api('settings',{settings:prior}),/memory changed/);
+  const state=await api('state');
+  assert.match(state.settings.memory,/preserve new context/);
+  assert.match(state.projects.find(p=>p.id===project.id).memory,/new decision/);
+});
+
+test('rotating permissions invalidates old confirmations until a new diff is reviewed',async()=>{
+  const {send,project,file}=await workspaceFixture('review');
+  await send('@chatgpt Fix this',{access:'build'});
+  const id=(await idle()).draftId;
+  const original=await api('patch',{id});
+  let current=project;
+  for(const permission of ['read','review'])
+    current=await api('project',{project:{...current,permission},confirmFolder:current.root});
+  const apply=grant=>api('patch',{id,confirm:true,reverse:false,grant});
+  await assert.rejects(apply(original.grant),/Access changed/);
+  await assert.rejects(apply(),/Access changed/);
+  assert.equal(fs.readFileSync(file,'utf8'),'Original');
+  await apply((await api('patch',{id})).grant);
+  assert.equal(fs.readFileSync(file,'utf8'),'Proposed');
+});
+
+test('interrupted manual apply, undo and partial writes reconcile without replay',async()=>{
+  const {DatabaseSync}=await import('node:sqlite');
+  const {send,project,file}=await workspaceFixture('review');
+  await send('@chatgpt Fix this',{access:'build'});
+  const id=(await idle()).draftId;
+  const simulate=async undoing=>{
+    await shutdown();
+    const db=new DatabaseSync(join(tmp,'data','meetup.sqlite'));
+    const key='room/'+room;
+    const r=JSON.parse(db.prepare('SELECT value FROM records WHERE id=?').get(key).value);
+    Object.assign(r.messages.find(m=>m.id===id).patch,{state:'applying',undoing,automaticAttempt:false});
+    db.prepare('UPDATE records SET value=? WHERE id=?').run(JSON.stringify(r),key);
+    db.close();
+    await launch();
+    return (await api('chat')).messages.find(m=>m.id===id).patch;
+  };
+  fs.writeFileSync(file,'Proposed');
+  assert.equal((await simulate(false)).state,'uncertain');
+  await assert.rejects(send('@claude Fix another file',{access:'build'}),/interrupted write/);
+  const reconcile=()=>api('reconcile',{id,key:project.workspaceKey});
+  await assert.rejects(reconcile(),/both checkpoints/);
+  const created=join(project.root,'new-dir','created.txt');
+  assert.equal(fs.existsSync(created),false);
+  fs.mkdirSync(join(project.root,'new-dir'));
+  fs.writeFileSync(created,'New file');
+  assert.equal((await reconcile()).state,'applied');
+  const applied=await simulate(false);
+  assert.equal(applied.state,'applied');assert.ok(!applied.automatic);
+  fs.unlinkSync(created);fs.writeFileSync(file,'Original');
+  assert.equal((await simulate(true)).state,'undone');
 });

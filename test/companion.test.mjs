@@ -29,7 +29,7 @@ test('Mac work is not replayed when offline, cancelled, or revoked', async () =>
   const sent = await b.exchange(offer, res);
   assert.equal(sent.op, 'apply');
   b.stop();
-  await assert.rejects(applied, /No action was replayed/);
+  await assert.rejects(applied,e=>e.uncertain===true && /No action was replayed/.test(e.message));
   assert.deepEqual(await b.exchange({ kind: 'result', id: sent.id }, res), { cancel: true });
   b.revoke();
   assert.equal(b.accepts(token), false);
@@ -140,12 +140,14 @@ test(
       else assert.equal(fs.readFileSync(path, 'utf8'), 'new');
       return { text: 'Done' };
     };
+    let savedBatch;
     const poll = async () => {
       while (!stopping) {
         const job = await device(offer);
         if (!job.id) continue;
         try {
           const value = job.op==='accountStatus' ? {claude:'Workstation account'} : await execute(config, job, new AbortController().signal, () => {}, infer);
+          if(job.op==='turn' && value.patch?.changes?.length)savedBatch=value.patch;
           await device({ kind: 'result', id: job.id, value });
         } catch (e) {
           await device({ kind: 'result', id: job.id, error: e.message });
@@ -215,7 +217,10 @@ test(
     fs.writeFileSync(file, 'old');
     await patch({ confirm: true, reverse: false });
     assert.equal(fs.readFileSync(file, 'utf8'), 'new');
+    const inspect=()=>execute(config,{op:'inspectWrite',root:p.root,project:p.id,args:{batch:savedBatch}},new AbortController().signal);
+    assert.equal((await inspect()).match,'applied');
     await patch({ confirm: true, reverse: true });
+    assert.equal((await inspect()).match,'original');
     assert.equal(fs.readFileSync(file, 'utf8'), 'old');
     await api('send',{...turn,mode:'worktrees',text:'@chatgpt @claude Implement separate files'});
     const combined=await wait(async()=>{const c=await api('chat',{room});return !c.busy&&c});
@@ -234,7 +239,7 @@ test(
     if(process.platform==='darwin'){
       fs.writeFileSync(join(local,'package.json'), JSON.stringify({scripts:{test:'node verify.js',build:'node --check verify.js'}}));
       fs.writeFileSync(join(local,'verify.js'),"if(require('node:fs').readFileSync('sample.js','utf8')!=='new')process.exit(1)");
-      await save({...p,autoCheck:true});
+      const withChecks=await save({...p,autoCheck:true});
       await api('send',{...turn,mode:'parallel',text:'@chatgpt Update sample.js'});
       const checked=await wait(async()=>{const c=await api('chat',{room});return !c.busy&&c});
       const result=checked.messages.findLast(m=>m.patch);
@@ -252,7 +257,7 @@ test(
       offer.shares[0].trusted=true;
       await api('inventory',{room});
       await wait(async()=> (await api('state')).companion.shares[0].trusted);
-      const trusted=await save({...p,permission:'trusted'});
+      const trusted=await save({...withChecks,permission:'trusted'});
       assert.ok(trusted.autoCheck);
       await api('send',{...turn,workspaceKey:trusted.workspaceKey,mode:'parallel',text:'@chatgpt Fix sample.js'});
       const auto=await wait(async()=>{const c=await api('chat',{room});return !c.busy&&c});

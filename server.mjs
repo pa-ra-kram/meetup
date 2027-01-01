@@ -23,7 +23,7 @@ import { activeDraft, handoff, interpret, verifyEdit } from './team.mjs';
 import { imageCommand, workspaceMode, needsInterpretation, routingPrompt } from './intent.mjs';
 import {
   consoleRun, inspectSource,
-  applyPatch,
+  applyPatch, inspectWrite,
   copyProject,
   proposedFiles,
   snapshotId,
@@ -179,26 +179,29 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     for (const m of r.messages) {
       if (m.patch?.state !== 'applying') continue;
       const batch = get('patch/' + m.id);
-      m.patch.state = 'pending';
-      delete m.patch.automatic;
-      try {
-        if (
-          batch &&
-          batch.root === folder(projects.find((p) => p.id === batch.project)?.root) &&
-          batch.changes.every(
-            (c) =>
-              fileAction({ root: batch.root }, { tool: 'files.read', args: { path: c.name } }) === c.body,
-          )
-        )
-          Object.assign(m.patch, { state: 'applied', automatic: true });
-      } catch {}
-      m.warning = 'Interrupted during automatic apply. Check the project and saved diff.';
+      const p = projects.find(p=>p.id===r.project);
+      const patch = m.patch;
+      patch.state='uncertain';
+      patch.automaticAttempt ??= true;
+      if (!isMac(p?.root)) {
+        try {
+          const match=inspectWrite(p,batch);
+          if(match==='applied') patch.state='applied';
+          if(match==='original') patch.state=patch.undoing?'undone':'pending';
+          if(patch.state==='applied' && patch.automaticAttempt) patch.automatic=true;
+        } catch {}
+      }
+      if (patch.state!=='pending' && r.draftId===m.id) delete r.draftId;
+      if (patch.state==='uncertain' && p?.milestones) patch.gitWarning='Check Git status. Publication was not confirmed.';
+      m.warning='Interrupted write. '+(patch.state==='uncertain'?'Check files before continuing.':'File state verified: '+patch.state+'.')+' No action replayed.';
       persist(r);
     }
   }
   const projectOf = (r) => projects.find((p) => p.id === r.project);
   const closed = new Set();
-  function canWrite(root) {
+  function canWrite(root, inspecting=false) {
+    if(!inspecting && rooms.some(r=>projectOf(r)?.root===root && r.messages.some(m=>m.patch?.state==='uncertain')))
+      throw Error('Check the interrupted write in Changes before starting another write.');
     return ![...writers.keys()].some(
       (dir) => dir === root || dir.startsWith(root + '/') || root.startsWith(dir + '/'),
     );
@@ -688,7 +691,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
             ctl.signal.throwIfAborted();
             if (team && clean) reviewFiles = remoteResult?.sourceSnapshot ?? proposedFiles(workspace.base, batch);
             if (!user.run.halt && current.autoApply && single && clean && verified && !m.warning && !team && !requestFrom(result.text)) {
-              m.patch.state = 'applying';
+              Object.assign(m.patch,{state:'applying',automaticAttempt:true});
               activity('Saved checkpoint for ' + m.patch.files.join(', '));
               persist(r);
               try {
@@ -699,7 +702,8 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
                 m.patch.automatic = true;
                 activity('Applied to project: ' + m.patch.files.join(', '));
               } catch (error) {
-                m.patch.state = 'pending';
+                m.patch.state = error.uncertain?'uncertain':'pending';
+                if(error.uncertain && project.milestones) m.patch.gitWarning='Check Git status. Publication was not confirmed.';
                 m.warning = 'Automatic apply stopped. ' + error.message;
               }
             }
@@ -853,7 +857,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       const approved=ready && reviewers.every(m=>m.verdict==='APPROVE');
       if(approved && !user.run.halt && user.autoApply && builder.patch?.state==='pending' && r.draftId===builder.id){
         const batch=get('patch/'+builder.id);
-        builder.patch.state='applying';
+        Object.assign(builder.patch,{state:'applying',automaticAttempt:true});
         phase('Applying');
         try {
           user.run.dispatching=true;
@@ -865,7 +869,11 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
           builder.activity?.push('Applied after independent approval');
           delete r.draftId;
         } catch(e){
-          builder.patch.state='pending';
+          builder.patch.state=e.uncertain?'uncertain':'pending';
+          if(e.uncertain) {
+            delete r.draftId;
+            if(project.milestones)builder.patch.gitWarning='Check Git status. Publication was not confirmed.';
+          }
           builder.warning='Could not apply approved changes. '+e.message;
         }
       } else if(!approved && builder.patch?.state==='pending'){
@@ -930,7 +938,8 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     }
     if(user.run) {
       const result = r.messages.findLast(m=>m.parent===user.id && m.patch);
-      const stopped = r.messages.some(m=>m.parent===user.id && ['failed','stopped'].includes(m.status));
+      const stopped = result?.patch.state==='uncertain' || !!result?.patch.gitWarning ||
+        r.messages.some(m=>m.parent===user.id && ['failed','stopped'].includes(m.status));
       if(signalGroup.pending)await signalGroup.pending;
       delete user.run.dispatching;
       user.run.incomplete=r.messages.filter(m=>m.parent===user.id && ['failed','stopped'].includes(m.status)).map(m=>m.by);
@@ -1152,6 +1161,8 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     }
     if (action === 'settings') {
       checkChoices(b.settings);
+      if('memory' in b.settings)must((b.settings.memoryVersion||0)===(settings.memoryVersion||0),
+        'Profile memory changed. Reopen the profile before saving.');
       for (const k of Object.keys(defaults))
         if (k in b.settings) {
           const v = b.settings[k];
@@ -1167,6 +1178,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
             'Invalid settings.',
           );
         }
+      if('memory' in b.settings && settings.memory!==b.settings.memory) settings.memoryVersion=(settings.memoryVersion||0)+1;
       for (const k of Object.keys(defaults)) if (k in b.settings) settings[k] = b.settings[k];
       save('settings', settings);
       notify();
@@ -1189,6 +1201,8 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         p.root = selectedFolder;
       } else p.root = folder(selectedFolder);
       const existing = projects.find((x) => x.id === p.id);
+      must(!existing || (existing.version||0)===(p.version||0),'Project settings changed. Reopen the project before saving.');
+      p.version=(existing?.version||0)+1;
       must(existing?.workspaceKey === p.workspaceKey, 'Project permissions changed. Reopen the project.');
       if (p.permission !== undefined) {
         must(['read', 'review', 'trusted'].includes(p.permission), 'Invalid project permission.');
@@ -1394,7 +1408,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         notify();
       }
     }
-    if (action === 'patch' && b.confirm && projectOf(r)?.root) must(canWrite(projectOf(r).root), busyMessage);
+    if ((action==='reconcile'||(action==='patch' && b.confirm)) && projectOf(r)?.root) must(canWrite(projectOf(r).root,action==='reconcile'), busyMessage);
     if (action === 'handoff') {
       const p = must(projectOf(r), 'Choose a project.');
       must(!jobs.has(r.id), 'Wait for the current run to finish.');
@@ -1465,7 +1479,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         must(s && s.finished===b.finished && ['Pending review','Unavailable','Access changed','Failed','Interrupted','Needs attention'].includes(s.result)
           && b.confirm===true && s.project===r.project && s.key===b.key && projectOf(r)?.workspaceKey===s.key,
           'Schedule or permissions changed. Review the saved job again.');
-        must(!r.draftId && !r.messages.some(m=>m.patch?.state==='pending'||(m.request&&!m.executed)),
+        must(!r.draftId && !r.messages.some(m=>['pending','uncertain'].includes(m.patch?.state)||(m.request&&!m.executed)),
           'Resolve pending drafts and requests first.');
         const at=now();
         s.retryAt=at;
@@ -1510,6 +1524,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
     if(action==='control')return controlRun({r,b,group:activeControllers.get(r.id),persist,infer,settings,project:projectOf(r)});
     if (action === 'stop') {
       const run=r.messages.findLast(m=>m.by==='user')?.run;
+      must(!run?.dispatching,'Apply already dispatched. Wait for the result.');
       if(!b.id&&run&&!run.finished)run.halt='stop';
       for (const [id, ctl] of activeControllers.get(r.id) || []) if (!b.id || id === b.id) ctl.abort();
       return {};
@@ -1675,15 +1690,18 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
             if (fs.existsSync(join(p.root, req.args.path)))
               old = fileAction(p, { tool: 'files.read', args: req.args });
           }
-          result = fileAction(p, req, b.revision);
           if (req.tool === 'files.write') {
+            must(fileAction(p,req).revision===b.revision,'The file changed. Review the diff again.');
             save('patch/' + m.id, {
               project: r.project,
               root: p.root,
               changes: [{ name: req.args.path, old, body: req.args.content }],
             });
-            m.patch = { state: 'applied', files: [req.args.path] };
+            m.patch = { state:'applying',automaticAttempt:false,grant:p.workspaceKey,files:[req.args.path] };
+            persist(r);
           }
+          result = fileAction(p, req, b.revision);
+          if(req.tool==='files.write')m.patch.state='applied';
         } else {
           const c = must(connections.find((c) => c.name === req.tool.split('.')[0]));
           if (c.kind === 'googleDocs') {
@@ -1703,6 +1721,7 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       } catch(e) {
         Object.assign(m,{actionState:'Failed',actionAt:now()});
         if(!req.tool.startsWith('files.')) m.executed=true;
+        if(m.patch?.state==='applying'){m.patch.state='uncertain';m.executed=true;}
         persist(r);throw e;
       } finally {
         closed.delete(m.id);
@@ -1710,7 +1729,11 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
         notify();
       }
     }
-    const result = await actions(action, b, r, {
+    const lockRoot=(action==='reconcile'||(action==='patch' && b.confirm)) && projectOf(r)?.root;
+    if(lockRoot)writers.set(lockRoot,r);
+    let result;
+    try {
+      result = await actions(action, b, r, {
       rooms,
       project: projectOf(r),
       remote: isMac(projectOf(r)?.root) ? (op,args,signal)=>mac(projectOf(r),op,args,signal) : null,
@@ -1724,6 +1747,9 @@ function openProfile(db, origin, infer, discover, writers, prefix, name, readMcp
       notify,
       projects,
     });
+    } finally {
+      if(lockRoot && writers.get(lockRoot)===r)writers.delete(lockRoot);
+    }
     if (action === 'patch' && result.verified && !b.statusOnly && !prefix &&
         process.env.MEETUP_RELEASE && process.env.MEETUP_INSTALL_ROOT &&
         projectOf(r)?.permission === 'trusted' && projectOf(r).root === process.env.MEETUP_INSTALL_ROOT &&

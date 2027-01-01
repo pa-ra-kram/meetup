@@ -20,7 +20,7 @@ import { localMcp } from './companion-mcp.mjs';
 import { allowed, fileAction, folder, mcp } from './tools.mjs';
 import {
   consoleRun, inspectSource,
-  applyPatch,
+  applyPatch, inspectWrite,
   copyProject,
   readTree,
   draftStatus,
@@ -134,6 +134,7 @@ async function executeJob(config, job, signal, progress, infer) {
   }
   if (op === 'scopedCad' || op === 'cad')
     return localMcp('freecad', config, session, { share, args, signal, allowed });
+  if (op === 'inspectWrite' && batch) return {match:inspectWrite(project,batch)};
   if (op === 'status' && batch) return draftStatus(project, batch, args.report, args.reverse);
   if (op === 'apply' && batch) {
     if (args.automatic && (!share.trusted || args.reverse || !args.requireChecks))

@@ -75,7 +75,26 @@ export function stageRelease(root, built, expected, verified) {
         throw Error('Unexpected asset ' + name);
       fs.copyFileSync(src, join(work.dir, 'dist', name));
     }
-    fs.symlinkSync(join(root, 'node_modules'), join(work.dir, 'node_modules'), 'dir');
+    // Rollback must retain the dependencies that were installed at staging.
+    // Clone files where supported. Reject links outside the dependency tree.
+    const modules=join(root,'node_modules');
+    if(!fs.lstatSync(modules).isDirectory()) throw Error('Install dependencies in this checkout first.');
+    fs.cpSync(modules,join(work.dir,'node_modules'),{
+      recursive:true,verbatimSymlinks:true,mode:fs.constants.COPYFILE_FICLONE,
+      filter(file) {
+        const st=fs.lstatSync(file);
+        if(st.isSymbolicLink()){
+          if(fs.readlinkSync(file).startsWith('/') || !fs.realpathSync(file).startsWith(modules+'/'))
+            throw Error('External dependency links require manual installation.');
+        } else if(!st.isFile() && !st.isDirectory())throw Error('Unsupported dependency file.');
+        return true;
+      }
+    });
+    if(files['package-lock.json']){
+      const lock=join(work.dir,'package-lock.json');
+      if(!fs.existsSync(lock))fs.copyFileSync(join(root,'package-lock.json'),lock,fs.constants.COPYFILE_EXCL);
+      if(fingerprint(fs.readFileSync(lock))!==files['package-lock.json'])throw Error('Dependency lock changed during packaging.');
+    }
     fs.mkdirSync(join(data, 'releases'), { recursive: true });
     fs.renameSync(work.dir, path);
     return { id, root, files };

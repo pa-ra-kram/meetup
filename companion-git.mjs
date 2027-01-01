@@ -319,6 +319,10 @@ export async function checkpoint(project,share,batch,mode,signal,inventory,befor
   const {review}=await call('gitPreview',{...args,checkpoint:batch.changes});
   const commit=await call('gitCommit',{...args,review});
   if(mode==='commit')return {commit:commit.head};
-  const push=await call('gitPush',{confirm:true,expected:commit,review:commit.review,deploymentConfirmed:true});
-  return {commit:commit.head,pushed:push.verified};
+  try {
+    const push=await call('gitPush',{confirm:true,expected:commit,review:commit.review,deploymentConfirmed:true});
+    return {commit:commit.head,pushed:push.verified};
+  } catch(error) {
+    return {commit:commit.head,pushed:false,gitWarning:'Local commit saved. Push unconfirmed. '+error.message};
+  }
 }

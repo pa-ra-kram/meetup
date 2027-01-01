@@ -4,7 +4,7 @@ import {
   workspacePaths,
   indexFiles,
   showPatch,
-  applyPatch,
+  applyPatch, inspectWrite,
   gitReview,
   runCheck,
   draftStatus,
@@ -170,6 +170,8 @@ export async function actions(
     check(b.text?.trim());
     const target = b.project ? project : settings;
     check(target);
+    if(b.project)target.version=(target.version||0)+1;
+    else target.memoryVersion=(target.memoryVersion||0)+1;
     target.memory = [target.memory, b.text.trim()].filter(Boolean).join('\n\n');
     save(b.project ? 'projects' : 'settings', b.project ? projects : settings);
     notify();
@@ -245,6 +247,22 @@ export async function actions(
     persist(r);
     return {};
   }
+  if (action === 'reconcile') {
+    const batch=get('patch/'+message?.id);
+    check(message?.patch?.state==='uncertain' && batch && project?.id===batch.project &&
+      project.root===batch.root && b.key===project.workspaceKey,'Project changed. Reopen the proposal.');
+    const match=remote ? (await busy(()=>remote('inspectWrite',{batch}))).match : inspectWrite(project,batch);
+    check(['original','applied'].includes(match),'Files differ from both checkpoints. Inspect the saved diff and resolve the checkout manually.');
+    const patch=message.patch;
+    patch.state=match==='applied'?'applied':patch.undoing?'undone':'pending';
+    if(patch.state!=='pending' && r.draftId===message.id) delete r.draftId;
+    if(patch.state==='applied' && patch.automaticAttempt)patch.automatic=true;
+    delete patch.undoing;
+    patch.reconciled=Date.now();
+    message.warning='Checked all affected files after interruption. No action was replayed.';
+    note('tool','Reconciled saved change / '+patch.state);
+    return {state:patch.state};
+  }
   if (action === 'patch') {
     const batch = get('patch/' + message?.id);
     if (message?.patch?.migrated) {
@@ -262,23 +280,34 @@ export async function actions(
       const diff = b.statusOnly ? undefined : showPatch(batch, reverse);
       // Historical (archived/superseded/undone) proposals can no longer be acted on;
       // skip the workspace scan so a moved or oversized project can't block viewing the diff.
-      if (!active) return { diff, reverse };
+      if (!active) return { diff, reverse, inactive:true };
       const report = message.patch.check;
       const { conflict, stale, drifted, snapshot } = remote
         ? await remote('status', {batch, report, reverse}) : draftStatus(project, batch, report, reverse);
       const needsCheck = !reverse && !!project.autoCheck && !conflict && stale;
       return {
-        diff, reverse, needsCheck, conflict, drifted: !reverse && drifted,
+        grant:project.workspaceKey, diff, reverse, needsCheck, conflict, drifted: !reverse && drifted,
         snapshot,
         verified: !reverse && !conflict && stale === false,
       };
     }
     check(active, 'This proposal is no longer active.');
     check(b.reverse === reverse, 'Review the current diff first.');
-    if (remote) {
-      check(project.write, 'Mac folder is read only.');
-      await busy(() => remote('apply', {batch, reverse, requireChecks:!!project.autoCheck, report:message.patch.check}));
-    } else applyPatch(project, batch, reverse, message.patch.check);
+    const grant=message.patch.grant ?? r.messages.find(x=>x.id===message.parent)?.workspaceKey;
+    check(project.write && (b.grant ?? grant)===project.workspaceKey,'Access changed. Reopen and review the diff.');
+    const prior=message.patch.state;
+    Object.assign(message.patch,{state:'applying',undoing:reverse,automaticAttempt:false});
+    persist(r);
+    try {
+      if(remote) await busy(()=>remote('apply',{batch,reverse,requireChecks:!!project.autoCheck,report:message.patch.check}));
+      else applyPatch(project,batch,reverse,message.patch.check);
+    } catch(e) {
+      message.patch.state=e.uncertain?'uncertain':prior;
+      if(e.uncertain)message.warning='Check the workstation files before continuing. No automatic retry.';
+      persist(r);
+      throw e;
+    }
+    delete message.patch.undoing;
     if (r.draftId === message.id) delete r.draftId;
     message.patch.state = reverse ? 'undone' : 'applied';
     note('tool', (reverse ? 'Reverted ' : 'Applied ') + message.patch.files.join(', '));
