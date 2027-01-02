@@ -111,7 +111,7 @@ async function executeJob(config, job, signal, progress, infer) {
     return consoleRun(project,batch,args.line,signal);
   }
   if(op==='checkout')return checkout(project.root)||{};
-  if (op==='accountStatus') return status();
+  if (op==='accountStatus') return status(args.only);
   if (op==='models') return modelList(!!args.refresh);
   if (op === 'inventory') return workspacePaths(project);
   if (op === 'refs') return referenced(project, args.text, batch);

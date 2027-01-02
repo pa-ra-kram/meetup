@@ -133,15 +133,33 @@ function openProfile(db, origin, infer, discover, {writers, interrupted, checkAc
     available[device] = availability(report,health);
     return available[device];
   }
-  async function checkAvailability(r,device) {
+  async function checkAvailability(r,device,quick,image) {
     const project=projectOf(r);
     if(device==='mac' && (!isMac(project?.root) || !bridge?.info().online))return [];
     const key=device==='mac'?project.root:device;
-    if(checks[key]?.until>now()) return checks[key].promise;
-    const promise=(device==='mac'?mac(project,'accountStatus',{}):checkAccounts())
-      .then(report=>record(device,report)).catch(()=>{delete checks[key];return available[device]=[]});
-    checks[key]={until:now()+180000,promise};
-    return promise;
+    const preferred=quick && settings.defaultAgent!=='none'
+      ? image && settings.defaultAgent==='claude' ? 'chatgpt' : settings.defaultAgent
+      : undefined;
+    const prior=checks[key];
+    if(prior?.until>now() && (!prior.only || prior.only===preferred))return prior.promise;
+    const entry={until:now()+180000,only:preferred};
+    checks[key]=entry;
+    const probe=only=>device==='mac'?mac(project,'accountStatus',{only}):checkAccounts(only);
+    entry.promise=(async()=>{
+      // A slow quota command on another account must not delay a healthy default.
+      if(preferred) {
+        const report=await probe(preferred);
+        const health=get(device==='mac'?'macProviderHealth':'providerHealth',{});
+        if(availability(report,health).includes(preferred))return report;
+      }
+      entry.only=undefined;
+      return probe();
+    })().then(report=>checks[key]===entry ? record(device,report) : available[device] || [])
+      .catch(()=>{
+        if(checks[key]===entry){delete checks[key];available[device]=[];}
+        return [];
+      });
+    return entry.promise;
   }
   function resolveAudience(r,b,history) {
     must(b.selected==null || (Array.isArray(b.selected)&&b.selected.length<=ids.length &&
@@ -1189,7 +1207,7 @@ function openProfile(db, origin, infer, discover, {writers, interrupted, checkAc
       bridge.revoke();
       return {};
     }
-    if(action==='availability')return checkAvailability(must(r),b.device==='mac'?'mac':'server');
+    if(action==='availability')return checkAvailability(must(r),b.device==='mac'?'mac':'server',b.quick===true,b.image===true);
     if (action === 'status') return status();
     if (action === 'providerHealth') {
       const device=b.device==='mac' && isMac(projectOf(r)?.root);

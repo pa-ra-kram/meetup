@@ -192,7 +192,8 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     [connected, K] = useState(true),
     [source, I] = useState('chatgpt');
   const macRoom=!!state?.projects.find(p=>p.id===room?.project)?.root?.startsWith('mac:');
-  const available=useAvailability(profileId,active,macRoom,connected,
+  const available=useAvailability(profileId,active,macRoom,connected,state?.settings.defaultAgent,
+    !note && imageCommand(draft) && state?.settings.defaultAgent==='claude',
     JSON.stringify([state?.accounts,state?.macAccounts,macRoom&&state?.companion?.online]));
   const input = useRef<HTMLTextAreaElement>(null),
     scroll = useRef<HTMLDivElement>(null),

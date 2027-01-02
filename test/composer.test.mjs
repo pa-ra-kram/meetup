@@ -22,9 +22,12 @@ test(
       calls.push({ id, prompt, images, runtime });
       return fake(id, prompt, s, images, signal, update, runtime);
     };
-    const server = start(port, infer, async () => [], undefined, async()=>({
-      chatgpt:'ChatGPT signed in',claude:'Claude login saved',gemini:'100% remaining',
-    }));
+    const probes=[];
+    const server = start(port, infer, async () => [], undefined, async only=>{
+      probes.push(only);
+      const accounts={chatgpt:'ChatGPT signed in',claude:'Claude login saved',gemini:'100% remaining'};
+      return only ? {[only]:accounts[only]} : accounts;
+    });
     await once(server, 'listening');
     async function api(action, body = {}) {
       const res = await fetch('http://127.0.0.1:' + port + '/api/' + action, {
@@ -179,6 +182,8 @@ test(
         fake=async()=>({text:'Reply received'});
         await newChat('Default assistant test');
         await ask('No mention','chatgpt');
+        assert.equal(probes[0],'chatgpt');
+        assert.ok(!probes.includes(undefined),'Healthy default should not wait for a full account check');
         assert.equal(await page.locator('[aria-label="Reply mode"]').count(),0);
         await setDefault('gemini');
         await newChat('Changed default test');
@@ -197,6 +202,7 @@ test(
         await newChat('Automatic fallback test');
         await page.getByText('Codex unavailable. Using Gemini.').waitFor();
         await ask('Hello again','gemini');
+        assert.ok(probes.includes(undefined),'Unavailable default must check the alternatives');
         assert.deepEqual(await api('availability'),['gemini','claude']);
       } finally {
         await browser.close();
