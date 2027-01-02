@@ -3,8 +3,8 @@
 One group chat for ChatGPT, Gemini and Claude on your Mac. Ask one participant to design something, invite a second to review it, then come back to the first without copying replies between apps.
 
 ```text
-You       @chatgpt Design a small offline-first task tracker.
-ChatGPT   I'd start with SQLite and a local change log...
+You       @codex Design a small offline-first task tracker.
+Codex     I'd start with SQLite and a local change log...
 You       @gemini Where could this lose data?
 Gemini    Two devices can edit the same task while offline...
 You       How would you resolve that?
@@ -20,7 +20,7 @@ Use Node.js 24 or newer, npm, Git and at least one signed-in client. Install the
 
 | Participant | Client | Sign in | Check |
 | --- | --- | --- | --- |
-| ChatGPT | [Codex](https://developers.openai.com/codex/cli/) | `codex login` | `codex login status` |
+| Codex (ChatGPT) | [Codex](https://developers.openai.com/codex/cli/) | `codex login` | `codex login status` |
 | Claude | [Claude Code](https://code.claude.com/docs/en/overview) | `claude auth login` | `claude auth status` |
 | Gemini | [Antigravity](https://antigravity.google/) | `agy login` | `agy usage` |
 
@@ -48,7 +48,7 @@ The picker displays profile names before sign-in. All profiles share the Mac acc
 
 ## Control who answers
 
-- Type a message and press Enter to ask Codex. Shift+Enter inserts a line break. Change **Default assistant** in Settings or turn it off to require a choice for new chats and after group replies.
+- Type a message and press Enter to ask Codex. Shift+Enter inserts a line break. Change **Default assistant** under your profile menu in **General** or turn it off to require a choice for new chats and after group replies.
 - If the default is unavailable, Meetup selects the first available assistant in order of Codex, Gemini, Claude. Check the selection above the composer. Follow-ups stay with the last individual you addressed. Reply targets the original author.
 - Select one or more names or type `@codex`, `@gemini`, `@claude` or `@all`. The alias `@chatgpt` also works. Use Tab or Enter to complete a suggestion. Explicit requests never switch assistants automatically.
 - Use **Silent note** to add context without inviting a reply. Notes are visible in later prompts.

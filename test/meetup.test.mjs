@@ -1703,7 +1703,8 @@ test('a blocking review holds the draft before any trusted write',async()=>{
  await send('@claude @chatgpt Implement HOLD_FOR_REVIEW',{mode:'team'});
  const c=await idle();
  assert.equal(c.messages[1].patch.state,'pending');
- assert.equal(c.messages[2].verdict,'CHANGES_REQUIRED');
+  assert.equal(c.messages[2].verdict,'CHANGES_REQUIRED');
+  assert.equal(c.messages[0].run.stage,'Changes requested');
  assert.equal(fs.readFileSync(file,'utf8'),'Original');
 });
 test('one correction and second review are bounded even on persistent dissent',hostChecks,async()=>{

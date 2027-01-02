@@ -114,3 +114,48 @@ export function reviewRecovery(user, messages) {
     draft.patch.state==='pending'?'Reviewed / awaiting apply':'Reviewed / '+draft.patch.state;
   return {stage,draft,original:task.id,reviewers,approved,total:reviewers.length};
 }
+
+const verdictLabels = { APPROVE:'Approved', CHANGES_REQUIRED:'Changes requested', READY:'Plan ready', BLOCKED:'Needs your input' };
+
+// Clean only recognized machine output. Keep the stored text and developer view intact.
+export function readableReply(m) {
+  if (m.status!=='done' || m.historical || m.by==='user' || m.by==='tool') return m.text;
+  let text=m.text;
+  if (m.request) text=text.replace(/(?:^|\n)```meetup\s*\n[\s\S]*?\n```\s*$/, '');
+  if (m.taskSuggestion) text=text.replace(/^Suggested task:\s*\{[^\n]{1,1500}\}\s*$/im, '');
+  if (m.suggestion) text=text.replace(/^Suggested memory:\s*(.+)$/im, '');
+  const end=text.trimEnd().split('\n').at(-1)?.trim();
+  const known=m.role==='reviewer' && m.verdict===end && ['APPROVE','CHANGES_REQUIRED'].includes(end) ||
+    m.role==='planner' && !m.warning && ['BLOCKED','READY'].includes(end);
+  if (known) {
+    const body=text.trimEnd().split('\n').slice(0,-1).join('\n').trimEnd();
+    return (body ? body+'\n\n' : '')+'**'+verdictLabels[end]+'**';
+  }
+  return text.trim() || (m.request?'Action requested':m.suggestion?'Memory suggestion':m.taskSuggestion?'Task update':text);
+}
+
+export function reviewStage(draft, turns) {
+  if (!draft?.patch?.sourceSnapshot || draft.patch.state!=='pending') return 'Awaiting review';
+  const reviews=turns.filter(m=>m.role==='reviewer' && (m.reviewDraft || m.baseDraft)===draft.id);
+  const valid=m=>m.status==='done' && !m.warning && !m.request && m.snapshot===draft.patch.sourceSnapshot;
+  if (reviews.some(m=>valid(m) && m.verdict==='CHANGES_REQUIRED')) return 'Changes requested';
+  if (reviews.length && reviews.every(m=>valid(m) && m.verdict==='APPROVE')) return 'Reviewed / awaiting apply';
+  return 'Awaiting review';
+}
+
+export function resolvedReviews(messages) {
+  const resolved=new Set();
+  for (const user of messages) {
+    if (user.by!=='user' || !user.retryOf) continue;
+    const recovered=reviewRecovery(user,messages);
+    if (!recovered) continue;
+    const {draft,reviewers}=recovered;
+    if (reviewers.every(m=>m.verdict==='APPROVE')) resolved.add(draft.id);
+    const prior=messages.find(m=>m.id===user.retryOf);
+    const answer=messages.find(m=>m.parent===user.id && m.role==='reviewer');
+    if (prior?.role==='reviewer' && (prior.reviewDraft||prior.baseDraft)===draft.id &&
+        prior.by===answer.by && reviewers.some(m=>m.by===prior.by && m.verdict!=='unconfirmed'))
+      resolved.add(prior.id);
+  }
+  return resolved;
+}

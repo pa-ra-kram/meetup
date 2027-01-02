@@ -19,7 +19,8 @@ export function useAvailability(profile:string, room:string, mac:boolean, connec
     }
     refresh();
     window.addEventListener('focus',refresh);
-    return ()=>{current=false;window.removeEventListener('focus',refresh)};
+    window.addEventListener('meetup-accounts',refresh);
+    return ()=>{current=false;window.removeEventListener('focus',refresh);window.removeEventListener('meetup-accounts',refresh)};
   },[room,mac,profile,connected,health]);
   return lists;
 }
@@ -29,10 +30,10 @@ export function Recipients({targets,image,implicit,choose}:Props){
   const options=ids.filter(id=>!image || id!=='claude');
   const full=options.every(id=>targets.includes(id))&&targets.length===options.length;
   return <div className="recipients" role="group" aria-label="Who should reply">
-    {options.map(id=>{
+    {ids.filter(id=>options.includes(id)||targets.includes(id)).map(id=>{
       const active=targets.includes(id);
       return <button key={id} type="button" aria-pressed={active}
-        onClick={()=>choose(implicit || !active && targets.length===0 ? [id] :
+        onClick={()=>choose(image && id==='claude' ? targets.filter(t=>t!==id) : implicit || !active && targets.length===0 ? [id] :
           active ? targets.filter(t=>t!==id) : [...targets,id])}>
         <Avatar id={id}/>{labels[id]}{active && <Check/>}
       </button>;
@@ -49,6 +50,6 @@ export function DefaultAgent({value,change}:{value:string;change:(id:string)=>vo
         <option value="none">Off - choose a recipient</option>
       </select>
     </label>
-    <small>Used in new chats and after group replies. If unavailable, Meetup picks the first available assistant in the order Codex, Gemini, Claude. Direct conversations continue with the same assistant.</small>
+    <small>Applies to new chats and follow-ups after a group reply. {value!=='none' && 'If unavailable, Meetup selects the first available assistant in this order - Codex, Gemini, Claude. '}One-on-one chats stay with the same assistant.</small>
   </>;
 }

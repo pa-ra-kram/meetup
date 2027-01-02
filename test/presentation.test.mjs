@@ -127,3 +127,35 @@ test('progress counts missing reviewers and never carries approvals across round
     { approved: 0, total: 2 });
   assert.equal(reviewProgress({ ...user, mode: 'parallel' }, all), undefined);
 });
+
+import {readableReply,reviewStage,resolvedReviews} from '../presentation.mjs';
+
+test('conversation labels keep literal output and history intact',()=>{
+  const m={role:'reviewer',status:'done',by:'claude',verdict:'APPROVE',text:'APPROVE'};
+  assert.equal(readableReply(m),'**Approved**');
+  assert.equal(readableReply({...m,historical:true}),'APPROVE');
+  assert.equal(readableReply({...m,role:'builder'}),'APPROVE');
+  assert.equal(readableReply({...m,role:'planner',text:'Decision needed\nBLOCKED'}),'Decision needed\n\n**Needs your input**');
+  assert.equal(readableReply({...m,text:'Yes\nSuggested memory: yoga',suggestion:'yoga'}),'Yes');
+  assert.equal(readableReply({...m,text:'Yes\n```meetup\n{}\n```',request:{}}),'Yes');
+  assert.equal(m.text,'APPROVE');
+});
+
+test('a successful retry resolves only the warning for its source and its reviewer',()=>{
+  const task={by:'user',id:'t',targets:['a','b'],run:{project:'x'}};
+  const draft={id:'d',parent:'t',patch:{sourceSnapshot:'same',state:'pending'}};
+  const failed={id:'bad',parent:'t',role:'reviewer',reviewDraft:'d',by:'b',status:'failed'};
+  const retry={by:'user',id:'r',retryOf:'bad',run:{project:'x',finished:1}};
+  const answer={...failed,parent:'r',id:'ok',snapshot:'same',verdict:'APPROVE',status:'done'};
+  const resolved=()=>[...resolvedReviews([task,draft,failed,retry,answer])];
+  assert.deepEqual(resolved(),['d','bad']);
+  assert.equal(reviewStage(draft,[answer]),'Reviewed / awaiting apply');
+  answer.verdict='CHANGES_REQUIRED';
+  assert.deepEqual(resolved(),['bad']);
+  assert.equal(reviewStage(draft,[answer]),'Changes requested');
+  answer.snapshot='different';
+  assert.deepEqual(resolved(),[]);
+  assert.equal(reviewStage(draft,[answer]),'Awaiting review');
+  answer.reviewDraft='other'; answer.snapshot='same';
+  assert.deepEqual(resolved(),[]);
+});

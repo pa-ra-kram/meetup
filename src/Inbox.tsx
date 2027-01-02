@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { people } from '../core.mjs';
+import { labels } from './Recipients';
 type Obj = Record<string, any>;
 type Request = { request: (name: string, body?: Obj) => Promise<any>; fail: (e: Error) => void };
 export function Evidence({ request, fail }: Request) {
@@ -91,8 +91,7 @@ export function Inbox({
                     <small>
                       {[
                         projects.find((p) => p.id === r.project)?.title,
-                        r.work.device,
-                        r.work.lead,
+                        labels[r.work.lead],
                         new Date(r.updated).toLocaleString(),
                       ]
                         .filter(Boolean)
@@ -147,7 +146,7 @@ export function RunControls({
     <>
       {run.questions?.length > 0 && (
         <details className="sideQuestions" open>
-          <summary>Side questions / {(people as Obj)[user.targets[0]]}</summary>
+          <summary>Side questions / {labels[user.targets[0]]}</summary>
           {run.questions.map((q: Obj) => (
             <div key={q.at}>
               <b>{q.text}</b>

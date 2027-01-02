@@ -2,7 +2,7 @@ import { Reconnect, accountMessage, needsLogin } from './Reconnect';
 import { lan } from './LanAccount';
 import React, { useState } from 'react';
 
-const clients = { chatgpt: 'ChatGPT', claude: 'Claude', gemini: 'Gemini' };
+const clients = { chatgpt: 'Codex', gemini: 'Gemini', claude: 'Claude' };
 const login: Record<string, string> = {
   chatgpt: 'codex login',
   claude: 'claude auth login',
@@ -30,6 +30,7 @@ export function ProviderHealth({
     setError('');
     try {
       setData(await check());
+      window.dispatchEvent(new Event('meetup-accounts'));
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -38,7 +39,7 @@ export function ProviderHealth({
   }
   return (
     <section>
-      <h3>{device} providers and usage</h3>
+      <h3>{device==='Server'?'Assistant accounts':'Accounts on your Mac'}</h3>
       {Object.entries(clients).map(([id, label]) => {
         const entry = data?.[id];
         const history = recent?.[id] ?? entry;

@@ -5,12 +5,14 @@ type Entry = Record<string, any>;
 const seconds = (ms: number) => (ms / 1000).toFixed(ms < 10000 ? 1 : 0) + 's';
 
 export function Development({
+  developer,
   user,
   messages,
   busy,
   inspect,
   continueRun,
 }: {
+  developer: boolean;
   user?: Entry;
   messages: Entry[];
   busy?: boolean;
@@ -32,7 +34,7 @@ export function Development({
       <details>
         <summary>
           <strong>{status}</strong>
-          <span>{turns[0]?.execution || 'Server'}</span>
+          {developer && <span>{turns[0]?.execution || 'Server'}</span>}
           {patch?.commit && (
             <span>
               {patch.pushed ? 'Pushed' : 'Committed'} {patch.commit.slice(0, 8)}
@@ -41,16 +43,16 @@ export function Development({
           {patch && <span>{patch.files.length} {patch.files.length===1?'file':'files'}</span>}
           {check && <span>{check.ok ? 'Checks passed' : 'Check failed'}</span>}
           {reviews && <span>{reviews.approved}/{reviews.total} approved</span>}
-          {run.finished && <span>{seconds(run.finished - run.started)}</span>}
+          {developer && run.finished && <span>{seconds(run.finished - run.started)}</span>}
         </summary>
-        {recovery && <p>Review retry / revision {patch.revision}. {recovery.reviewers.map((m: Entry)=>m.by+' '+m.verdict).join(', ')}</p>}
-        {user.routingMs != null && <p>Auto routing {seconds(user.routingMs)}</p>}
+        {developer && recovery && <p>Review retry / revision {patch.revision}. {recovery.reviewers.map((m: Entry)=>m.by+' '+m.verdict).join(', ')}</p>}
+        {developer && user.routingMs != null && <p>Auto routing {seconds(user.routingMs)}</p>}
         {run.steps.map((s: Entry, i: number) => (
           <p key={i}>
             {s.stage} {run.steps[i + 1] && seconds(run.steps[i + 1].at - s.at)}
           </p>
         ))}
-        {turns.map((m) => (
+        {developer && turns.map((m) => (
           <p key={m.id}>
             {m.by} / {m.reviewFocus || m.role || m.access} / {m.verdict || m.status}
             {m.providerAt && m.startedAt ? ' / setup ' + seconds(m.providerAt - m.startedAt) : ''}
@@ -64,7 +66,7 @@ export function Development({
       {patch?.gitWarning && <span className="warning">{patch.gitWarning}</span>}
       {latest && (
         <button disabled={busy} onClick={() => inspect(latest.id)}>
-          Diff
+            View changes
         </button>
       )}
       {failed && (

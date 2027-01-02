@@ -56,7 +56,7 @@ export function ProjectAccess({
         </p>
       )}
       <p>
-        Manual modes stay selected per chat in this browser. For ambiguous requests, Auto can use an
+        Manual modes stay selected per chat. For ambiguous requests, Auto can use an
         additional call to the first recipient to choose a mode. MCP calls and subagents require approval.
       </p>
       {moving && <p className="warning">

@@ -4,7 +4,7 @@ import { ExternalLink } from 'lucide-react';
 import { post } from './chat-ui';
 import { lan } from './LanAccount';
 
-const names: Record<string, string> = { chatgpt: 'ChatGPT', claude: 'Claude', gemini: 'Gemini' };
+const names: Record<string, string> = { chatgpt: 'Codex', claude: 'Claude', gemini: 'Gemini' };
 export function accountMessage(message: string, server: boolean) {
   if (!lan || !server) return message;
   return message

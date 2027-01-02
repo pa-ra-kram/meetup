@@ -15,7 +15,7 @@ import { Reconnect, accountMessage, needsLogin } from './Reconnect';
 import { Connections } from './Connections';
 import {post, Avatar, IconButton, extraction, readAttachment} from './chat-ui';
 import { UpdateShortcut } from './UpdateShortcut';
-import { chatRows, checkSummary, hasDrafts, waitForRelease, safeToReload, profileOnReload } from '../presentation.mjs';
+import { readableReply, resolvedReviews, chatRows, checkSummary, hasDrafts, waitForRelease, safeToReload, profileOnReload } from '../presentation.mjs';
 import { Backups, SearchResults } from './History';
 import React, { useRef, useState, useEffect, useLayoutEffect } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -38,7 +38,6 @@ import {
   CornerDownRight,
   ChevronDown,
   Archive,
-  AtSign,
   UsersRound,
   Brain,
   FileText,
@@ -54,7 +53,6 @@ import {
   FolderOpen,
 } from 'lucide-react';
 import {
-  people,
   recipients,
   mentionParts, withoutMentions,
   completion,
@@ -74,7 +72,7 @@ import './conversation.css';
 
 const permissions: Record<string, string> = {
   read: 'Read only',
-  review: 'Review changes',
+  review: 'Review before applying',
   trusted: 'Trusted development',
 };
 const modeNames: Record<string, string> = { discuss: 'Discuss', plan: 'Plan', build: 'Build' };
@@ -405,6 +403,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     ? [...connections, {id:'mac-freecad',name:'FreeCAD on Mac (read only)', count:mac.tools.length}]
     : connections;
   const developer = settings.developerMode === true;
+  const advancedRun=developer || lastUser?.access==='build' || !!lastUser?.flow || lastUser?.targets?.length>1;
   const cur = room,
     project = projects.find((p) => p.id === cur.project);
   const before =
@@ -520,7 +519,8 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
   const workflow =
     team && cleanMode === 'auto' ? 'team' : cleanMode === 'auto' || (cleanMode === 'team' && !team) ? 'parallel' : cleanMode;
   const canLead=!generating&&!note&&!blind&&!independent&&!!targets.length;
-  const flow=canLead&&(mode==='lead'||(targets.length>1&&!routing&&preview.access!=='build'&&['debate','synthesis'].includes(mode)))?mode:undefined;
+  const leadBuild=canLead&&preview.access==='build'&&!routing;
+  const flow=canLead&&((leadBuild&&mode==='lead')||(targets.length>1&&!routing&&preview.access!=='build'&&['debate','synthesis'].includes(mode)))?mode:undefined;
   const payload = {
     expected: targets, selected, routingVersion:2,
     preview: { ...preview, draftId: cur.draftId, cursor: before.at(-1)?.id },
@@ -541,7 +541,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     once,
   };
   async function send(extra?: Obj) {
-    if(cur.busy)return toast('Still responding. Your message is waiting in the composer.');
+    if(cur.busy)return toast('Still responding. Send your follow-up when the reply finishes.');
     if (reading.current || sending || cur.id !== active) return;
     if(blocked)return toast(invalidImage?'Choose Codex or Gemini for images.':'Choose who should reply.');
     if (!extra && native && !project?.workspaceKey) {
@@ -599,15 +599,12 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     } else if (key === 'Instructions') open(key, { rules: settings.rules });
     else
       open(key, {
-        developerMode: developer,
         profile: settings.profile,
         memory: settings.memory, memoryVersion:settings.memoryVersion,
         imports: settings.imports,
         name: settings.name,
       });
   };
-  const book = (m: Obj) =>
-    open('Remember', { memoryVersion:settings.memoryVersion, memory: (settings.memory ? settings.memory + '\n\n' : '') + m.text });
   const list = rooms.filter((x) => !!x.archived === archive);
   const recent = list.filter(r => archive || !expanded.includes(r.project));
   const projectAccess = project?.root ? permissions[project.permission] || 'Ask each turn' : '';
@@ -659,7 +656,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     </label>
   );
   const tasks: Obj[] = project?.tasks || [];
-  const ownerNames: Record<string, string> = taskOwners;
+  const ownerNames: Record<string, string> = {...taskOwners,chatgpt:'Codex'};
   function reviewTask(suggestion: Obj) {
     const task = tasks.find((t) => t.id === suggestion.id);
     if (project?.id !== suggestion.project || !task || task.version !== suggestion.version) {
@@ -685,8 +682,8 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     if (original.independent) setIndependent(original.independent);
     const model=m.model==='CLI default'?'':m.model;
     if(model || m.effort) setOnce({models:{[m.by]:model||''},effort:{[m.by]:m.effort||''}});
-    D('@' + m.by + ' ' + (fresh?'Review the current '+(cur.draftId?'draft':'checkout')+' and report findings. Do not edit.':m.role==='reviewer'?'Review the attached proposal and checks. Do not edit.':
-      m.assignment || original.text.replace(/@(chatgpt|codex|gemini|claude|all)\b/gi, '').trim()));
+    D('@' + (m.by==='chatgpt'?'codex':m.by) + ' ' + (fresh?'Review the current '+(cur.draftId?'draft':'checkout')+' and report findings. Do not edit.':m.role==='reviewer'?'Review the attached proposal and checks. Do not edit.':
+      m.assignment || withoutMentions(original.text)));
     if(m.role!=='reviewer') F((original.files || []).filter((file: Obj) => !file.ref));
     H(m.role!=='reviewer' && !!original.blind);
     input.current?.focus();
@@ -697,7 +694,9 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     setAccess(m.automatic ? 'auto' : m.access || 'auto');
     N(!!m.note);
     D(m.text);
-    choose(m.targets);
+    const typed=recipients(m.text);
+    const other=m.targets?.filter((id:string)=>!typed.includes(id));
+    choose(other?.length ? other : undefined);
     B(m.id);
     F((m.files || []).filter((f: Obj) => !f.ref));
     O(m.mode || 'auto');
@@ -978,7 +977,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                 onClick={() => projectForm(project)}
               >
                 {project.write ? <ShieldCheck /> : <Lock />}
-                <span>{project.permission === 'trusted' ? 'Trusted' : projectAccess}</span>
+                <span>{project.permission === 'trusted' ? 'Trusted' : project.permission==='review' ? 'Approval required' : projectAccess}</span>
               </button>
             )}
             {pending.length > 0 && project?.root && (
@@ -1010,7 +1009,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
             />
           </header>
 
-        <Development user={lastUser} messages={cur.messages} busy={cur.busy} inspect={inspectChanges}
+        <Development developer={developer} user={lastUser} messages={cur.messages} busy={cur.busy} inspect={inspectChanges}
           continueRun={text=>{if(!draft.trim()&&!files.length){D(text);setAccess('plan');input.current?.focus()}else toast('Save the current draft first.')}} />
         {state.rehearsal && <div className="updateNotice" role="status">Read-only migration preview. Continue chatting on the workstation.</div>}
         {__MEETUP_INTERNAL__ && installed && applied && !cur.draftId && !cur.busy && !outdated && !updateStep && (
@@ -1042,6 +1041,8 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
           {!!visible.length && (
             <Transcript room={cur} state={state} jump={jump} working={working} blocked={feedbackBlocked}>
               {() => {
+                const resolved=resolvedReviews(visible);
+                const display=(m:Obj)=>developer ? m.text : readableReply(m);
                 const renderMessage = (m: Obj, i: number) => (
                 <article key={m.id} id={'message-' + m.id}
                   className={jump?.room === active && jump?.message === m.id ? 'historyMatch' : ''}>
@@ -1049,7 +1050,10 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                   <div className="content">
                     <div className="meta">
                       <b>{author(m.by)}</b>
-                      {m.execution && <span className="flag">{m.execution}</span>}
+                      {m.by==='user' && m.targets?.length>0 && !m.historical &&
+                        m.targets.some((id:string)=>!recipients(m.text).includes(id)) &&
+                        <small>to {m.targets.map(author).join(', ')}</small>}
+                      {developer && m.execution && <span className="flag">{m.execution}</span>}
                       <time>{time(m.at)}</time>
                       {m.scheduled&&<span className="flag">Scheduled</span>}
                       {m.historical && <span className="flag">{cur.imported?.key.startsWith('codex/')?'Codex history':'Historical'}</span>}
@@ -1092,17 +1096,14 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                         >
                           <Reply />
                         </IconButton>
-                        <IconButton title="Copy" click={() => copy(m.text)}>
+                        <IconButton title="Copy" click={() => copy(display(m))}>
                           <Copy />
-                        </IconButton>
-                        <IconButton title="Remember this" click={() => book(m)}>
-                          <Bookmark />
                         </IconButton>
                       </div>
                     </div>
                     {m.quote && (
                       <blockquote>
-                        {author(m.quote.by)} - {m.quote.text.slice(0, 280)}
+                        {author(m.quote.by)} - {display((m.quote.id && visible.find(x=>x.id===m.quote.id)) || m.quote).slice(0, 280)}
                       </blockquote>
                     )}
                     {m.files?.map((f: Obj, j: number) =>
@@ -1132,7 +1133,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                       </details>
                     ) : (
                       <div className="md">
-                        <Markup text={m.request && jump?.message !== m.id ? m.text.split('```meetup')[0] : m.text} />
+                        <Markup text={display(m)} />
                       </div>
                     )}
                     {developer && m.activity?.length > 0 && (
@@ -1144,11 +1145,11 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                         <pre>{m.activity.join('\n')}</pre>
                       </details>
                     )}
-                    {!developer&&m.role&&<small className="runRole">{m.reviewFocus||m.role}</small>}
+                    {!developer&&m.reviewFocus&&<small className="runRole">Review focus - {m.reviewFocus}</small>}
                     {m.contextSources?.length>0&&<small>Context / {m.contextSources.map((s:Obj)=>s.name).join(', ')}</small>}
                     {developer && m.snapshot && <small>Review source {m.snapshot.slice(0, 12)}</small>}
                     {m.quota && <div className="warning">{m.quota}</div>}
-                    {m.warning && <div className="warning">{m.warning}</div>}
+                    {m.warning && (developer || !resolved.has(m.id) || m.warning!=='Review incomplete or changes requested. Draft held for inspection.') && <div className="warning">{m.warning}</div>}
                     {m.taskSuggestion && project?.id === m.taskSuggestion.project && (
                       <button className="secondary" onClick={() => reviewTask(m.taskSuggestion)}>
                         <ListChecks />
@@ -1256,7 +1257,8 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                           quick('rejectTool',{id:m.id,confirm:true});
                       }}>Reject request</button>
                     )}
-                    {['running', 'pending'].includes(m.status) && (
+                    {['running','pending'].includes(m.status) && !advancedRun && <small role="status"><i className="dot" /> Responding</small>}
+                    {advancedRun && ['running', 'pending'].includes(m.status) && (
                       <button
                         className="quiet"
                         onClick={() => api('stop', { room: active, id: m.id }).catch(fail)}
@@ -1266,12 +1268,13 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                         <Square /> Stop
                       </button>
                     )}
-                    {m.reconnected && <small>Reconnected. This request did not finish.</small>}
-                    {m.error && !m.reconnected && <div className="warning">{accountMessage(m.error, m.execution !== 'Mac')}</div>}
-                    {m.error && needsLogin(m.error) && profileId === 'default' && !state.rehearsal && m.execution !== 'Mac' && (
+                    {resolved.has(m.id) && m.error && <small>Review completed on retry</small>}
+                    {m.reconnected && !resolved.has(m.id) && <small>Reconnected. This request did not finish.</small>}
+                    {m.error && (developer || !resolved.has(m.id)) && !m.reconnected && <div className="warning">{accountMessage(m.error, m.execution !== 'Mac')}</div>}
+                    {m.error && !resolved.has(m.id) && needsLogin(m.error) && profileId === 'default' && !state.rehearsal && m.execution !== 'Mac' && (
                       <Reconnect provider={m.by} resolved={m.reconnected} retry={!cur.busy && m.parent ? () => retryMessage(m) : undefined} />
                     )}
-                    {m.error && labels[m.by] && m.parent && !cur.busy && (
+                    {m.error && !resolved.has(m.id) && labels[m.by] && m.parent && !cur.busy && (
                       <button className="retry failedReply" onClick={() => retryMessage(m)}>
                         <RefreshCw /> {m.reconnected ? 'Retry original request' : 'Retry in composer'}
                       </button>
@@ -1281,12 +1284,15 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                 );
                 const target = jump?.room === active ? jump?.message : undefined;
                 return chatRows(visible, developer, target).map(({ index, end, label }) =>
-                  label ? (
+                  <React.Fragment key={visible[index].id}>
+                  {index>0 && new Date(visible[index].at).toDateString()!==new Date(visible[index-1].at).toDateString() &&
+                    <div className="dayBreak">{new Date(visible[index].at).toLocaleDateString(undefined,{dateStyle:'medium'})}</div>}
+                  {label ? (
                     <details className="routineUpdates" key={'updates-' + visible[index].id}>
                       <summary>{label}</summary>
                       {visible.slice(index, end).map((message, offset) => renderMessage(message, index + offset))}
                     </details>
-                  ) : renderMessage(visible[index], index)
+                  ) : renderMessage(visible[index], index)}</React.Fragment>
                 );
               }}
             </Transcript>
@@ -1294,9 +1300,9 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
         </section>
         <div className="bottom">
           {!visible.length && <div className="welcome"><h1>{cur.title==='New chat'?'What are we working on?':cur.title}</h1></div>}
-          <RunControls key={lastUser?.id} user={lastUser} busy={!!cur.busy} draft={draft} clear={()=>D(v=>v===draft?'':v)} hasFiles={!!files.length}
+          {(advancedRun || lastUser?.run?.halt || lastUser?.run?.questions?.length>0) && <RunControls key={lastUser?.id} user={lastUser} busy={!!cur.busy} draft={draft} clear={()=>D(v=>v===draft?'':v)} hasFiles={!!files.length}
             prepare={text=>{if(draft||files.length)return toast('Save your draft first.');D(text);setAccess('plan');input.current?.focus()}}
-            request={action} fail={fail} />
+            request={action} fail={fail} />}
           <div
             className="composer"
             onDragOver={(e) => e.preventDefault()}
@@ -1310,16 +1316,16 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
               {shared && !blind && !independent && (
               <div className="quote">
                 <FileText />
-                Shared draft by {author(shared.by)} / {shared.patch.files.length} files
+                {author(shared.by)}'s draft, {shared.patch.files.length} {shared.patch.files.length===1?'file':'files'}
                 <button className="quiet" onClick={openChanges}>
-                  Manage
+                    View changes
                 </button>
               </div>
             )}
             {(quote || edit) && (
               <div className="quote">
                 <Reply />
-                {edit ? 'Replacing last turn' : author(quote!.by) + ' - ' + quote!.text.slice(0, 84)}
+                {edit ? 'Replacing last turn' : author(quote!.by) + ' - ' + readableReply(quote!).slice(0, 84)}
                 <IconButton title="Cancel" click={() => (edit ? reset() : U(undefined))}>
                   <X />
                 </IconButton>
@@ -1378,7 +1384,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
               rows={1}
               aria-label="Message"
               placeholder={
-                cur.busy ? 'Ask a question or revise the task' : note ? 'Write a note' : activeTarget ? 'Message '+author(targets[0]) : 'Write a message'
+                cur.busy ? advancedRun ? 'Ask a question or revise the task' : 'Write a follow-up' : note ? 'Write a note' : activeTarget ? 'Message '+author(targets[0]) : 'Write a message'
               }
               readOnly={sending}
               value={draft}
@@ -1458,21 +1464,6 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                   access={native && project?.workspaceKey ? () => open('Native workspace') : undefined}
                   once={!!once}
                 />
-                <IconButton
-                  title="Mention someone"
-                  click={() => {
-                    N(false);
-                    const text =
-                      draft + (draft.endsWith('@') ? '' : draft && !draft.endsWith(' ') ? ' @' : '@');
-                    D(text);
-                    setCursor(text.length);
-                    setChoice(0);
-                    T(true);
-                    input.current?.focus();
-                  }}
-                >
-                  <AtSign />
-                </IconButton>
                 {note && (
                   <button className="quiet active" onClick={() => N(false)}>
                     Note <X />
@@ -1521,7 +1512,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                       {project.write && <option value="build">Build</option>}
                     </select>
                   )}
-                  {(targets.length > 1 || canLead) && (
+                  {!generating && (targets.length > 1 || leadBuild) && (
                     <select
                       aria-label="Reply mode"
                       value={flow || workflow}
@@ -1530,20 +1521,20 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                       {team && <option value="team">Build + review</option>}
                       {split && <option value="worktrees">Parallel worktrees</option>}
                       <option value="parallel">{targets.length === 1 ? 'Direct' : 'Independent'}</option>
-                      {canLead && <option value="lead">Lead task</option>}
+                      {leadBuild && <option value="lead">Lead task</option>}
                       {canLead && targets.length > 1 && !routing && preview.access !== 'build' && (
                         <>
-                          <option value="synthesis">Opinions + synthesis</option>
-                          <option value="debate">Debate + synthesis</option>
+                          <option value="synthesis">Compare and summarize</option>
+                          <option value="debate">Discuss and summarize</option>
                         </>
                       )}
-                      {targets.length > 1 && <option value="sequential">Sequential</option>}
+                      {targets.length > 1 && <option value="sequential">In order</option>}
                     </select>
                   )}
                   {cur.busy ? (
                     <button
                       className="send"
-                      title="Stop all"
+                      title={advancedRun?'Stop all':'Stop'}
                       onClick={() => api('stop', { room: active }).catch(fail)}
                     >
                       <Square />
@@ -1571,28 +1562,24 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
           <div className="hint">
             <span role="status">
               {project?.root?.startsWith('mac:')&&!mac?.online&&<b className="macAway">Mac offline. </b>}
-              {note
-                ? 'No immediate reply. This note will be shared in future chat context.'
-                : generating && (!targets.length || targets.includes('claude'))
-                  ? 'Choose only Codex or Gemini to generate images.'
-                : targets.length
-                  ? workflow==='worktrees'?'Assign separate files to each writer. Review the combined draft before applying.': flow ? author(targets[0])+' leads / '+(flow==='lead'?'Plan, execute, summarize':'Independent first round')+' / extra calls' : (team && workflow === 'team' ? '' : activeTarget ? 'Continuing with ' : 'Reply from ') +
-                    (workflow === 'team' && team
-                      ? author(targets[0]) + ' leads, ' + targets.slice(1).map(author).join(' & ') + ' review'
-                      : targets.map(author).join(', ')) +
-                    (routing
-                      ? ' / Auto checks intent first'
-                      : preview.access === 'build'
-                        ? preview.autoApply
-                          ? project?.autoCheck
-                            ? ' / Tests and build must pass'
-                            : ' / Applies locally with undo'
-                          : ' / Review before applying'
-                        : '') +
-                    (developer && targets.length === 1 ? ' / ' + modelLabel : '')
-                  : draft || files.length
-                    ? destination.source==='checking'?'Checking accounts...':destination.source==='unavailable'?'No connected assistant found. Check Accounts or choose one manually.':'Choose who should reply.'
-                    : visible.length?'Type @ to choose who replies.':'Choose who should reply.'}
+              {note ? 'Saves without a reply. Future messages can include this note.'
+                : invalidImage ? 'Choose Codex or Gemini for images.'
+                : !targets.length ? destination.source==='checking' ? 'Checking accounts...'
+                  : destination.source==='unavailable' ? 'No available assistant. Check Connections or select a name above.'
+                  : 'Choose who should reply.'
+                : [
+                  destination.source==='fallback' && (generating && settings.defaultAgent==='claude'
+                    ? 'Using '+author(targets[0])+' for images.'
+                    : author(settings.defaultAgent)+' unavailable. Using '+author(targets[0])+'.'),
+                  workflow==='worktrees' ? 'Assign separate files to each person. Review the combined draft before applying.'
+                  : flow ? author(targets[0])+' leads. This uses extra requests.'
+                  : team && workflow==='team' && author(targets[0])+' builds, '+targets.slice(1).map(author).join(' and ')+(targets.length===2?' reviews.':' review.'),
+                  routing ? 'Auto will check which permissions this needs.'
+                  : preview.access==='build' && workflow!=='worktrees' && (preview.autoApply
+                    ? project?.autoCheck ? 'Applies automatically after checks pass.' : 'Applies automatically with undo.'
+                    : 'Review before applying.'),
+                  developer && targets.length===1 && modelLabel
+                ].filter(Boolean).join(' ')}
             </span>
             {(cur.compact||developer)&&<button className="quiet" onClick={contextOptions}>{cur.compact?'Compacted':estimate.toLocaleString()+' tokens'}<ChevronDown/></button>}
           </div>
@@ -2160,13 +2147,16 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
               {modal === 'Project' && (
                 <>
                   {field('title', 'Project name', 0, 'Project name')}
+                  {field('rules', 'Project instructions', 4)}
+                  <details className="projectExtras" open={!!form.id}>
+                    <summary>Folders and connections</summary>
                   <WorkspacePicker mac={mac} root={form.root} choose={root =>
                     V(v => ({ ...v, root, console:false, milestones:'', permission:'read', autoCheck:false, autoRepair:false,
                       connections:(v.connections || []).filter((id:string) => id !== 'mac-freecad') }))} />
-                  {!macProject && field('root', lan ? 'Homeserver folder' : 'Local folder', 0, '/Users/.../project')}
-                  <ProjectAccess owner={profileId === 'default'}
+                  {!macProject && field('root', lan ? 'Server folder' : 'Local folder', 0, '/Users/.../project')}
+                  {form.root?.trim() && <ProjectAccess owner={profileId === 'default'}
                     moving={!!form.id && projects.find(p => p.id === form.id)?.root !== (form.root || '').trim()}
-                    form={form} editField={editField} permissions={permissions} macProject={!!macProject} macFolder={macFolder} />
+                    form={form} editField={editField} permissions={permissions} macProject={!!macProject} macFolder={macFolder} />}
 {field('github', 'GitHub repository', 0, 'https://github.com/...')}
                   {field('notion', 'Notion page', 0, 'https://app.notion.com/...')}
                   {projectConnections.length > 0 && (
@@ -2209,8 +2199,10 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                       ))}
                     </>
                   )}
-                  {field('rules', 'Project instructions', 4)}
-                  {field('memory', 'Project memory', 4)}
+                  </details>
+                  <details className="projectExtras" open={!!form.memory}><summary>Project memory</summary>
+                    {field('memory', 'Project memory', 4)}
+                  </details>
                 </>
               )}
               {modal === 'Chat settings' && (
@@ -2254,25 +2246,25 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                   <Evidence request={action} fail={fail} />
                 </>
               )}
-              {modal==='General' && <DefaultAgent value={form.defaultAgent} change={id=>editField('defaultAgent',id)}/>}
-              {modal === 'Profile & memory' && (
-                <>
-                  <p>
-                    All participants receive your approved profile and shared memory. Original exports stay on
-                    this Mac unless you explicitly share them.
-                  </p>
-                  <LanAccount id={profileId} />
-                  {field('name', 'Your name')}
+              {modal==='General' && <><DefaultAgent value={form.defaultAgent} change={id=>editField('defaultAgent',id)}/>
                   <label className="toggle">
                     <input type="checkbox" checked={!!form.developerMode}
                       onChange={e => editField('developerMode', e.target.checked)} />
                     Developer mode
                   </label>
                   <small>Show activity, file names, model details and full check logs in chat.
-                    When off, routine updates are grouped. Warnings and approvals stay visible.</small>
+                    When off, routine updates are grouped. Warnings and approvals stay visible.</small></>}
+              {modal === 'Profile & memory' && (
+                <>
+                  <p>
+                    All assistants receive your approved profile and shared memory. Original exports are stored on the Meetup host and stay out of prompts until you share them.
+                  </p>
+                  <LanAccount id={profileId} />
+                  {field('name', 'Your name')}
+
                   {field('profile', 'Shared profile', 5, 'Background, experience and preferences...')}
                   {field('memory', 'Shared memory', 4, 'Facts and decisions to remember...')}
-                  <h3>Original memory exports</h3>
+                  <details className="projectExtras"><summary>Import memory from another assistant</summary>
                   <button className="secondary" onClick={() => copy(extraction)}>
                     <Copy />
                     Copy extraction prompt
@@ -2322,12 +2314,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                   >
                     Share export in this chat
                   </button>
-                </>
-              )}
-              {modal === 'Remember' && (
-                <>
-                  <p>Edit the entry before sharing it across all chats.</p>
-                  {field('memory', 'Shared memory', 12)}
+                  </details>
                 </>
               )}
               {modal === 'Instructions' && (
@@ -2439,7 +2426,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                         setAccess('auto');
                         setIndependent(form.id);
                         F(form.files);
-                        D('@' + form.provider + ' ' + form.text);
+                        D('@' + (form.provider==='chatgpt'?'codex':form.provider) + ' ' + form.text);
                         close();
                         input.current?.focus();
                         return;

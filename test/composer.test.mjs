@@ -150,6 +150,54 @@ test(
         assert.match(await page.locator('.development summary').innerText(), /2\/2 approved/);
         assert.equal((await api('chat')).messages.at(-1).access, 'plan');
         assert.equal(fs.existsSync(join(root,'draft.txt')), false);
+        assert.equal(await page.locator('.retry.failedReply').count(),0);
+        assert.doesNotMatch(await page.locator('.messages').innerText(), /Review incomplete|APPROVE/);
+        await page.getByText('Review completed on retry').waitFor();
+
+        const button=name=>page.getByRole('button',{name,exact:true});
+        async function newChat(title){
+          room=(await api('new')).id;
+          await api('room',{title,project:'',rules:''});
+          await button(title).click();
+          await page.locator('button.row.selected').filter({hasText:title}).waitFor();
+        }
+        async function setDefault(id){
+          await page.locator('.accountMenu .menuToggle').click();
+          await button('General').click();
+          await page.locator('.dialog select').selectOption(id);
+          await button('Save changes').click();
+          await page.locator('.dialog').waitFor({state:'hidden'});
+          assert.equal((await api('state')).settings.defaultAgent,id);
+        }
+        async function ask(text,id){
+          const n=calls.length;
+          await msg.fill(text);
+          await send.click();
+          await page.waitForFunction(()=>document.querySelectorAll('article').length===2 && document.body.innerText.includes('Reply received'));
+          assert.deepEqual(calls.slice(n).map(x=>x.id),[id]);
+        }
+        fake=async()=>({text:'Reply received'});
+        await newChat('Default assistant test');
+        await ask('No mention','chatgpt');
+        assert.equal(await page.locator('[aria-label="Reply mode"]').count(),0);
+        await setDefault('gemini');
+        await newChat('Changed default test');
+        await ask('New question','gemini');
+        await setDefault('none');
+        await newChat('Off test');
+        await msg.fill('Keep my draft');
+        assert.ok(await send.isDisabled());
+        await msg.press('Enter');
+        assert.equal((await api('chat')).messages.length,0);
+        await setDefault('chatgpt');
+        fake=async()=>{throw Error('OAuth session expired')};
+        await send.click();
+        await page.locator('.retry.failedReply').waitFor();
+        fake=async()=>({text:'Reply received'});
+        await newChat('Automatic fallback test');
+        await page.getByText('Codex unavailable. Using Gemini.').waitFor();
+        await ask('Hello again','gemini');
+        assert.deepEqual(await api('availability'),['gemini','claude']);
       } finally {
         await browser.close();
       }

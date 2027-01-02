@@ -44,6 +44,16 @@ export function Connections({
   const { companion: mac, connections } = state;
   return (
     <>
+      {!state.rehearsal && (
+        <ProviderHealth recent={state.accounts} owner={owner} check={() => api('providerHealth')} />
+      )}
+      {!state.rehearsal && macProject && (
+        <ProviderHealth
+          recent={state.macAccounts}
+          device="Mac"
+          check={() => api('providerHealth', { device: 'mac', room })}
+        />
+      )}
       {mac && (
         <MacStatus
           mac={mac}
@@ -55,7 +65,7 @@ export function Connections({
           }
         />
       )}
-      {state.google && (
+      {state.google && <details className="projectExtras"><summary>Google Docs{state.google.connected && " (connected)"}</summary>
         <GoogleDocs
           status={state.google}
           working={working}
@@ -66,22 +76,9 @@ export function Connections({
             })
           }
         />
-      )}
-      {!state.rehearsal && (
-        <ProviderHealth recent={state.accounts} owner={owner} check={() => api('providerHealth')} />
-      )}
-      {!state.rehearsal && macProject && (
-        <ProviderHealth
-          recent={state.macAccounts}
-          device="Mac"
-          check={() => api('providerHealth', { device: 'mac', room })}
-        />
-      )}
-      <p>
-        Add a trusted MCP server. On a server installation the endpoint must also be approved on the host.
-        Select it inside a project to expose its tools. Settings and tokens are stored unencrypted on the
-        Meetup host.
-      </p>
+      </details>}
+      <h3>Connected apps</h3>
+      {!connections.length && <p>No apps connected yet.</p>}
       {connections.map((c) => (
         <div className="row" key={c.id}>
           <Plug />
@@ -134,6 +131,12 @@ export function Connections({
             Complete sign-in in a new tab
           </a>
         )}
+      <details className="projectExtras"><summary>Add a connection</summary>
+      <p>
+        Add a trusted MCP server. On a server installation the endpoint must also be approved on the host.
+        Select it inside a project to expose its tools. Settings and tokens are stored unencrypted on the
+        Meetup host.
+      </p>
       {owner && location.protocol !== 'https:' && (
         <>
           <h3>Link existing servers</h3>
@@ -297,6 +300,7 @@ export function Connections({
           </button>
         </>
       )}
+      </details>
     </>
   );
 }

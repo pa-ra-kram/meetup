@@ -168,7 +168,7 @@ export function WorkspacePicker({
       <label className="field">
         Workspace
         <select value={remote ? root : ''} onChange={(e) => choose(e.target.value)}>
-          <option value="">Homeserver</option>
+          <option value="">Server</option>
           {remote && !mac?.shares.some((s) => s.root === root) && (
             <option value={root}>Mac / {root?.slice(4)} (unavailable)</option>
           )}

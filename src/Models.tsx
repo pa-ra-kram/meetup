@@ -1,6 +1,6 @@
 import { Reconnect, accountMessage, needsLogin } from './Reconnect';
 import { Avatar } from './chat-ui';
-import { people } from '../core.mjs';
+import { labels } from './Recipients';
 import { RefreshCw } from 'lucide-react';
 import React, { useState } from 'react';
 
@@ -96,7 +96,7 @@ const clientNames: Record<string, string> = {
   claude: 'Claude Code',
 };
 
-const labels: Record<string, string> = people;
+
 const providers = Object.keys(clientNames);
 type Form = Record<string, any>;
 export function ModelSettings({

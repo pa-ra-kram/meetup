@@ -90,7 +90,7 @@ export function Schedule({
               consent(false);
             }}
           >
-            <option value="chatgpt">ChatGPT</option>
+            <option value="chatgpt">Codex</option>
             <option value="claude">Claude</option>
             <option value="gemini">Gemini</option>
           </select>

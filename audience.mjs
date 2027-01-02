@@ -1,8 +1,12 @@
-import { ids, recipients, route } from './core.mjs';
+import { ids, recipients, pendingMention, route } from './core.mjs';
 import { imageCommand, workspaceMode, needsInterpretation } from './intent.mjs';
 
-export function availability(report) {
+export function availability(report,health={}) {
   return ids.filter(id => {
+    const notice=health[id]?.notice || '';
+    if (notice.startsWith('Last request failed authentication.')) return false;
+    const reset=notice.match(/Limit reached.*Reset at (\S+)\.$/)?.[1];
+    if (reset && Date.parse(reset)>Date.now()) return false;
     const value = report[id] || '';
     return /^(ChatGPT signed in|Claude login saved)/.test(value) ||
       (id === 'gemini' && /% remaining/.test(value) && !/Limit reached|(?:^|\s)0% remaining/.test(value));
@@ -19,7 +23,7 @@ export function audience(input, history, room, settings, project, available) {
   const image=imageCommand(text);
   const manual=typed ? [...new Set([...tags,...(selected||[])])] : selected;
   if (manual!=null) return {targets:manual,source:typed?'tags':'selection'};
-  if (/(?:^|\s)@[\w-]*(?:\s|$)/.test(text)) return {targets:[],source:'mention'};
+  if (pendingMention(text)) return {targets:[],source:'mention'};
   const author=quote && history.find(m=>m.id===quote)?.by;
   if (ids.includes(author)) return {targets:[author],source:'reply'};
   const last = route(text,history,false,room.continueLast!==false);

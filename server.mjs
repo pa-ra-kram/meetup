@@ -1,3 +1,4 @@
+import { reviewStage } from './presentation.mjs';
 import { audience, availability } from './audience.mjs';
 import { withoutMentions } from './core.mjs';
 import { providerLogin } from './provider-login.mjs';
@@ -128,7 +129,8 @@ function openProfile(db, origin, infer, discover, {writers, interrupted, checkAc
   const available = {};
   const checks = {};
   function record(device, report) {
-    available[device] = availability(report);
+    const health=get(device==='mac'?'macProviderHealth':'providerHealth',{});
+    available[device] = availability(report,health);
     return available[device];
   }
   async function checkAvailability(r,device) {
@@ -626,6 +628,8 @@ function openProfile(db, origin, infer, discover, {writers, interrupted, checkAc
         m.providerMs=now()-m.providerAt;
         if (ctl.signal.aborted) throw Error('Stopped');
         const providerStore=m.execution==='Mac'?'macProviderHealth':'providerHealth';
+        if (result.quota || get(providerStore,{})[m.by]?.notice?.startsWith('Last request failed authentication.'))
+          delete checks[m.execution==='Mac'?project?.root:'server'];
         save(providerStore, {
           ...get(providerStore, {}), [m.by]: { last: now(), notice: result.quota },
         });
@@ -988,7 +992,7 @@ function openProfile(db, origin, infer, discover, {writers, interrupted, checkAc
       user.run.incomplete=r.messages.filter(m=>m.parent===user.id && ['failed','stopped'].includes(m.status)).map(m=>m.by);
       phase(user.run.halt==='pause'?'Paused':user.run.halt==='revise'?'Revised':
         user.run.halt==='stop'?'Stopped':stopped?'Needs attention':result?.patch.state==='applied'?'Applied':
-        result?'Awaiting review':user.access==='build'?'No edits':'Finished');
+        result?reviewStage(result,r.messages.filter(m=>m.parent===user.id)):user.access==='build'?'No edits':'Finished');
       user.run.finished=now();
     }
   }
@@ -1101,7 +1105,7 @@ function openProfile(db, origin, infer, discover, {writers, interrupted, checkAc
       at: now(),
       text,
       files,
-      quote: quote ? { by: quote.by, text: quote.text.slice(0, 1600) } : undefined,
+      quote: quote ? { id: quote.id, by: quote.by, text: quote.text.slice(0, 1600) } : undefined,
     };
     if(b.flow){
       must(['lead','debate','synthesis'].includes(b.flow)&&order.length>0&&!b.independent&&!b.blind&&

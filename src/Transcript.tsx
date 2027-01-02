@@ -20,11 +20,31 @@ export function Transcript({ room, state, jump, working, blocked, children }: Pr
   );
 }
 
+function CodeBlock({children}:{children?:React.ReactNode}) {
+  const [label,set]=React.useState('Copy code');
+  const timer=React.useRef<number>(undefined);
+  React.useEffect(()=>()=>clearTimeout(timer.current),[]);
+  const code=React.isValidElement<{className?:string;children?:string}>(children)?children.props:null;
+  const language=code?.className?.match(/language-(\S+)/)?.[1] || 'Code';
+  async function copy(){
+    try {
+      await navigator.clipboard.writeText(String(code?.children ?? '').replace(/\n$/,''));
+      set('Copied');
+    } catch { set('Copy failed'); }
+    clearTimeout(timer.current);
+    timer.current=window.setTimeout(()=>set('Copy code'),1800);
+  }
+  return <div className="codeBlock">
+    <div><span>{language}</span><button type="button" onClick={copy}>{label}</button></div>
+    <pre>{children}</pre>
+  </div>;
+}
 export const Markup = React.memo(function Markup({ text }: { text: string }) {
   return (
     <Markdown
       remarkPlugins={[gfm]}
       components={{
+        pre: CodeBlock,
         a: ({ href, children }) =>
           /^https?:\/\//.test(href || '') ? (
             <a href={href} target="_blank" rel="noreferrer">

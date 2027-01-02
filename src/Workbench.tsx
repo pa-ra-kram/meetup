@@ -206,7 +206,7 @@ export function Workbench({
             ))}
           </select>
           <small>
-            {matching.length} files{matching.length > 500 ? ' / first 500 shown' : ''}
+            {matching.length} {matching.length===1?'file':'files'}{matching.length > 500 ? ' / first 500 shown' : ''}
           </small>
           {source && (
             <>

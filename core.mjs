@@ -3,9 +3,13 @@ export const people = { chatgpt: 'ChatGPT', gemini: 'Gemini', claude: 'Claude' }
 export const ids = Object.keys(people);
 // Keep offsets in the original text. Routing, presentation and recipient
 // toggles must agree on literal email addresses, URLs, quotes and code.
-export function mentionParts(body = "") {
+function mentionMask(body) {
   const ignored = /```[\s\S]*?(?:```|(?![\s\S]))|~~~[\s\S]*?(?:~~~|(?![\s\S]))|`[^`\n]*`|^ {0,3}>.*$|https?:\/\/\S+/gm;
-  const mask = body.replace(ignored, s => ' '.repeat(s.length));
+  return body.replace(ignored, s => ' '.repeat(s.length));
+}
+export const pendingMention = body => /(?:^|\s)@[\w-]*(?:\s|$|[,.!?;:])/.test(mentionMask(body));
+export function mentionParts(body = "") {
+  const mask = mentionMask(body);
   const matches = mask.matchAll(/(?<![\p{L}\p{N}_.@/\\-])@(chatgpt|codex|gemini|claude|all)(?![\p{L}\p{N}_-])/giu);
   let at = 0;
   const parts = [];
@@ -202,7 +206,7 @@ export function route(text, history, note = false, continueLast = true) {
   if (note) return [];
   const tags = recipients(text);
   // A partial or mistyped tag must never fall through to the previous recipient.
-  if (tags.length || !continueLast || /(?:^|\s)@/.test(text)) return tags;
+  if (tags.length || !continueLast || pendingMention(text)) return tags;
   const last = history.findLast((m) => m.by === 'user' && !m.scheduled && m.targets?.length);
   return last?.targets.length === 1 ? [last.targets[0]] : [];
 }

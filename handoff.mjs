@@ -32,7 +32,7 @@ export function handoffNote(r, p, connections) {
   const target =
     m.run.project === p.id && m.workspaceKey === p.workspaceKey ? pageTarget(p, connections) : undefined;
   const stage =
-    patch && patch.state !== 'pending' && m.run.stage === 'Awaiting review' ? patch.state : m.run.stage;
+    patch && patch.state !== 'pending' && ['Awaiting review','Reviewed / awaiting apply','Changes requested'].includes(m.run.stage) ? patch.state : m.run.stage;
   const lines = [
     '### Development update - ' +
       new Date(m.run.finished).toISOString().slice(0, 16).replace('T', ' ') +
