@@ -26,20 +26,27 @@ export function useAvailability(profile:string, room:string, mac:boolean, connec
   return lists.key===key ? lists.devices : {};
 }
 
-type Props={targets:string[]; image:boolean; implicit:boolean; choose:(ids:string[])=>void};
-export function Recipients({targets,image,implicit,choose}:Props){
+type Props={targets:string[]; image:boolean; sequential:boolean; choose:(ids:string[])=>void};
+export function Recipients({targets,image,sequential,choose}:Props){
   const options=ids.filter(id=>!image || id!=='claude');
   const full=options.every(id=>targets.includes(id))&&targets.length===options.length;
+  const all=[...targets.filter(id=>options.includes(id)),...options.filter(id=>!targets.includes(id))];
   return <div className="recipients" role="group" aria-label="Who should reply">
     {ids.filter(id=>options.includes(id)||targets.includes(id)).map(id=>{
-      const active=targets.includes(id);
+      const turn=targets.indexOf(id)+1;
+      const active=turn>0;
       return <button key={id} type="button" aria-pressed={active}
-        onClick={()=>choose(image && id==='claude' ? targets.filter(t=>t!==id) : implicit || !active && targets.length===0 ? [id] :
-          active ? targets.filter(t=>t!==id) : [...targets,id])}>
-        <Avatar id={id}/>{labels[id]}{active && <Check/>}
+        aria-description={active && sequential ? 'Turn '+turn+' of '+targets.length : undefined}
+        onClick={()=>choose(active ? targets.filter(t=>t!==id) : [...targets,id])}>
+        {!active ? <Avatar id={id}/> : sequential
+          ? <span className="turnNumber" aria-hidden="true">{turn}</span>
+          : <Check aria-hidden="true"/>}
+        {labels[id]}
       </button>;
     })}
-    <button className="everyone" onClick={()=>choose(full?[]:options)}>{full?'Clear':image?'Both':'All three'}</button>
+    <button type="button" className="everyone" onClick={()=>choose(full?[]:all)}>
+      {full?'Deselect all':image?'Both':'All three'}
+    </button>
   </div>;
 }
 

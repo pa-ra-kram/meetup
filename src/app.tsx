@@ -1,6 +1,7 @@
 import { Recipients, DefaultAgent, labels, useAvailability } from './Recipients';
+import { Appearance, saveAppearance } from './Appearance';
 import { audience } from '../audience.mjs';
-import { AccountMenu, ChatMenu, ComposeMenu } from './Controls';
+import { AccountMenu, ChatHeader, ComposeMenu } from './Controls';
 import {Transfer} from './Transfer';
 import { AlertToggle, Alerts, Schedule } from './Schedule';
 import { Workbench } from './Workbench';
@@ -19,7 +20,7 @@ import { readableReply, resolvedReviews, chatRows, checkSummary, hasDrafts, wait
 import { Backups, SearchResults } from './History';
 import React, { useRef, useState, useEffect, useLayoutEffect } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Transcript, Markup, Picture } from './Transcript';
+import { Transcript, Markup, Picture, indexReplies, ReplyLinks } from './Transcript';
 import {
   Plus,
   Square,
@@ -43,14 +44,11 @@ import {
   FileText,
   Pencil,
   RefreshCw,
-  ShieldCheck,
   Ellipsis,
   Download,
-  Lock,
   BookOpen,
   SquarePen,
   ListChecks,
-  FolderOpen,
 } from 'lucide-react';
 import {
   recipients,
@@ -163,6 +161,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
   const [state, S] = useState<State>(),
     [room, R] = useState<Room>(),
     [active, A] = useState(localStorage.getItem(chatKey) || ''),
+    [phone, setPhone] = useState(innerWidth < 780),
     [collapsed, C] = useState(innerWidth < 780),
     [query, Q] = useState(''),
     [jump, setJump] = useState<Obj>(),
@@ -170,7 +169,10 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     [expanded, E] = useState<string[]>([]);
   useEffect(() => {
     const narrow = matchMedia('(max-width: 779px)');
-    const collapse = () => { if (narrow.matches) C(true); };
+    const collapse = () => {
+      setPhone(narrow.matches);
+      if (narrow.matches) C(true);
+    };
     narrow.addEventListener('change', collapse);
     return () => narrow.removeEventListener('change', collapse);
   }, []);
@@ -260,7 +262,8 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     const el = document.getElementById('message-' + jump.message);
     if (el) {
       follow.current = false;
-      el.scrollIntoView({ block: 'center' });
+      if (jump.reply) el.focus({ preventScroll: true });
+      el.scrollIntoView({ block: jump.reply ? 'start' : 'center' });
     } else toast('Message changed. Search again.');
   }, [jump, room?.id, active]);
   useEffect(() => {
@@ -417,10 +420,15 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
 
   const trigger = showTags ? completion(draft, cursor) : null;
   const choices = suggestions(trigger, paths) as string[];
+  function typeMessage(value: string) {
+    // A first mention replaces recipients inherited from an edited turn.
+    if (edit && selected && !recipients(draft).length && recipients(value).length) choose(undefined);
+    D(value);
+  }
   function complete(item: string) {
     if (!trigger) return;
     const end = trigger.from + item.length + 1;
-    D(draft.slice(0, trigger.from) + item + ' ' + draft.slice(trigger.to).replace(/^ /, ''));
+    typeMessage(draft.slice(0, trigger.from) + item + ' ' + draft.slice(trigger.to).replace(/^ /, ''));
     T(false);
     setChoice(0);
     requestAnimationFrame(() => {
@@ -491,8 +499,8 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
   const destination=audience({text:draft,note,selected,quote:quote?.id,access:chosen,independent,review,blind,files,
     flow:mode==='lead'?'lead':undefined,mode},before,cur,settings,project,available);
   const targets=destination.targets as string[];
-  const implicit=['continue','default','reply','fallback'].includes(destination.source);
-  const activeTarget=implicit && targets.length===1;
+  const placeholder = targets.length === 3 ? 'Message all three'
+    : targets.length ? 'Message ' + targets.map(author).join(' and ') : 'Write a message';
   const invalidImage=generating && targets.includes('claude');
   const blocked=!note && (!targets.length || invalidImage);
   const preview = workspaceMode(
@@ -543,7 +551,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
   };
   async function send(extra?: Obj) {
     if(cur.busy)return toast('Still responding. Send your follow-up when the reply finishes.');
-    if (reading.current || sending || cur.id !== active) return;
+    if (reading.current || sending || cur.id !== active || state?.rehearsal) return;
     if(blocked)return toast(invalidImage?'Choose Codex or Gemini for images.':'Choose who should reply.');
     if (!extra && native && !project?.workspaceKey) {
       open('Native workspace', {});
@@ -616,6 +624,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
       <button
         key={r.id}
         className={'row ' + (active === r.id ? 'selected' : '')}
+        aria-current={active === r.id ? 'page' : undefined}
         onClick={() => select(r.id)}
       >
         <span title={r.title}>{r.title}</span>
@@ -702,6 +711,12 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     F((m.files || []).filter((f: Obj) => !f.ref));
     O(m.mode || 'auto');
     H(!!m.blind);
+    input.current?.focus();
+  }
+  function replyTo(message: Obj) {
+    choose(undefined);
+    N(false);
+    U(message);
     input.current?.focus();
   }
   const shared = patches.find((m) => m.id === cur.draftId);
@@ -827,6 +842,10 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
               <PanelLeft />
             </IconButton>
           </div>
+          <button className="row new" onClick={() => create()}>
+            <SquarePen />
+            New chat
+          </button>
           <div className="search">
             <Search />
             <input
@@ -845,10 +864,6 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
               <kbd>Cmd K</kbd>
             )}
           </div>
-          <button className="row new" onClick={() => create()}>
-            <SquarePen />
-            New chat
-          </button>
           <button className="row inboxLink" onClick={() => open('Work inbox')}>
             <ListChecks />
             Work inbox{' '}
@@ -953,62 +968,23 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
 
       <main className={visible.length?'':'emptyChat'}>
         <Alerts profile={profileId} rooms={rooms}/>
-          <header>
-            {collapsed && (
-              <IconButton title="Show sidebar" click={() => C(false)}>
-                <PanelLeft />
-              </IconButton>
-            )}
-            <div className="crumb">
-              {project && (
-                <button title="Project brief" onClick={() => open('Project brief')}>
-                  <span>{project.title}</span>
-                  <ChevronRight />
-                </button>
-              )}
-              <button className="title" title={cur.title} onClick={() => open('Chat settings', cur)}>
-                {cur.title}
-              </button>
-            </div>
-            <div className="grow" />
-            {project?.root && (
-              <button
-                className="access"
-                title={'Project permissions / ' + projectAccess}
-                onClick={() => projectForm(project)}
-              >
-                {project.write ? <ShieldCheck /> : <Lock />}
-                <span>{project.permission === 'trusted' ? 'Trusted' : project.permission==='review' ? 'Approval required' : projectAccess}</span>
-              </button>
-            )}
-            {pending.length > 0 && project?.root && (
-              <button title="Pending changes" className="pendingLink" onClick={openChanges}>
-                <FileText />
-                <span>Changes</span> <b>{pending.length}</b>
-              </button>
-            )}
-            {project?.root && project.workspaceKey && (
-              <button
-                aria-label="Workspace"
-                title="Workspace"
-                className="taskButton"
-                onClick={() => open('Workspace')}
-              >
-                <FolderOpen />
-                <span>Workspace</span>
-              </button>
-            )}
-            <ChatMenu
-              project={!!project}
-              edit={() => projectForm(project)}
-              tasks={tasks.filter((t) => !['Done', 'Deferred'].includes(t.status)).length}
-              changes={openChanges}
-              chat={() => open('Chat settings', cur)}
-              open={open}
-              workspace={!!project?.root}
-              access={projectAccess}
-            />
-          </header>
+          <ChatHeader
+            collapsed={collapsed} showSidebar={()=>C(false)} phone={phone}
+            project={project} projectAccess={projectAccess} edit={()=>projectForm(project)}
+            title={cur.title} settings={()=>open('Chat settings',cur)} open={open}
+            pending={pending.length} openChanges={openChanges}
+            tasks={tasks.filter(t=>!['Done','Deferred'].includes(t.status)).length}
+            generating={generating} chosen={chosen}
+            autoLabel={!phone && targets.length && draft.trim() && !routing
+              ? 'Auto / ' + modeNames[preview.access] : 'Auto mode'}
+            changeMode={mode=>{
+              void api('mode',{room:active,mode,workspaceKey:project?.workspaceKey}).then(refresh).catch(fail);
+              localStorage.setItem(modeKey,mode);
+              setSelectedMode({key:modeKey,value:mode});
+              setAccess('');
+              setDelegation(false);
+            }}
+          />
 
         <Development developer={developer} user={lastUser} messages={cur.messages} busy={cur.busy} inspect={inspectChanges}
           continueRun={text=>{if(!draft.trim()&&!files.length){D(text);setAccess('plan');input.current?.focus()}else toast('Save the current draft first.')}} />
@@ -1043,15 +1019,16 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
             <Transcript room={cur} state={state} jump={jump} working={working} blocked={feedbackBlocked}>
               {() => {
                 const resolved=resolvedReviews(visible);
+                const replies=indexReplies(visible);
                 const display=(m:Obj)=>developer ? m.text : readableReply(m);
                 const renderMessage = (m: Obj, i: number) => (
-                <article key={m.id} id={'message-' + m.id}
-                  className={jump?.room === active && jump?.message === m.id ? 'historyMatch' : ''}>
+                <article key={m.id} id={'message-' + m.id} tabIndex={-1}
+                  className={[(m.by === 'user' ? 'user' : ''), jump?.room === active && jump?.message === m.id ? 'historyMatch' : ''].filter(Boolean).join(' ')}>
                   <Avatar id={m.by} name={settings.name} />
                   <div className="content">
                     <div className="meta">
                       <b>{author(m.by)}</b>
-                      {m.by==='user' && m.targets?.length>0 && !m.historical &&
+                      {m.by==='user' && m.targets?.length===1 && !m.historical &&
                         m.targets.some((id:string)=>!recipients(m.text).includes(id)) &&
                         <small>to {m.targets.map(author).join(', ')}</small>}
                       {developer && m.execution && <span className="flag">{m.execution}</span>}
@@ -1086,15 +1063,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                         <IconButton title="Message options" click={() => open('Message options', m)}>
                           <MoreHorizontal />
                         </IconButton>
-                        <IconButton
-                          title="Reply"
-                          click={() => {
-                            choose(undefined);
-                            N(false);
-                            U(m);
-                            input.current?.focus();
-                          }}
-                        >
+                        <IconButton title="Reply" click={() => replyTo(m)}>
                           <Reply />
                         </IconButton>
                         <IconButton title="Copy" click={() => copy(display(m))}>
@@ -1118,9 +1087,15 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                       ),
                     )}
                     {m.by === 'user' ? (
-                      <div className="plain">
-                        {mentionParts(m.text).map((part:Obj,j:number)=>part.id?<mark key={j}>{part.text}</mark>:part.text)}
-                      </div>
+                      <>
+                        <div className="plain">
+                          {mentionParts(m.text).map((part:Obj,j:number)=>part.id?<mark key={j}>{part.text}</mark>:part.text)}
+                        </div>
+                        {!m.historical && m.targets?.length > 1 && (
+                          <ReplyLinks targets={m.targets} replies={replies.get(m.id)} resolved={resolved}
+                            jump={message => setJump({room: active, message, reply: true})} />
+                        )}
+                      </>
                     ) : m.by === 'tool' ? (
                       <details className={m.check ? 'runLog' : undefined}
                         open={!!(developer && m.check) ||
@@ -1258,7 +1233,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                           quick('rejectTool',{id:m.id,confirm:true});
                       }}>Reject request</button>
                     )}
-                    {['running','pending'].includes(m.status) && !advancedRun && <small role="status"><i className="dot" /> Responding</small>}
+                    {['running','pending'].includes(m.status) && !advancedRun && <small role="status"><i className="dot" /> {m.status === 'pending' ? 'Waiting' : 'Responding'}</small>}
                     {advancedRun && ['running', 'pending'].includes(m.status) && (
                       <button
                         className="quiet"
@@ -1280,6 +1255,9 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                         <RefreshCw /> {m.reconnected ? 'Retry original request' : 'Retry in composer'}
                       </button>
                     )}
+                    {m.status==='done' && m.text?.length > 800 && replies.get(m.parent)?.get(m.by)?.id===m.id &&
+                      <ReplyLinks after={m.by} replies={replies.get(m.parent)} resolved={resolved}
+                        jump={message => setJump({room: active, message, reply: true})}/>}
                   </div>
                 </article>
                 );
@@ -1300,7 +1278,10 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
           )}
         </section>
         <div className="bottom">
-          {!visible.length && <div className="welcome"><h1>{cur.title==='New chat'?'What are we working on?':cur.title}</h1></div>}
+          {!visible.length && <div className="welcome">
+            <h1 className="wordmark"><img src="/icon.svg" alt="" />Meetup</h1>
+            {cur.title !== 'New chat' && <h2>{cur.title}</h2>}
+          </div>}
           {(advancedRun || lastUser?.run?.halt || lastUser?.run?.questions?.length>0) && <RunControls key={lastUser?.id} user={lastUser} busy={!!cur.busy} draft={draft} clear={()=>D(v=>v===draft?'':v)} hasFiles={!!files.length}
             prepare={text=>{if(draft||files.length)return toast('Save your draft first.');D(text);setAccess('plan');input.current?.focus()}}
             request={action} fail={fail} />}
@@ -1312,7 +1293,6 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
               addFiles(Array.from(e.dataTransfer.files));
             }}
           >
-            {!note && <Recipients targets={targets} implicit={implicit} image={generating} choose={setAudience}/>}
             {uploading && <small role="status">Reading attachments. Switching chats cancels the upload.</small>}
               {shared && !blind && !independent && (
               <div className="quote">
@@ -1385,7 +1365,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
               rows={1}
               aria-label="Message"
               placeholder={
-                cur.busy ? advancedRun ? 'Ask a question or revise the task' : 'Write a follow-up' : note ? 'Write a note' : activeTarget ? 'Message '+author(targets[0]) : 'Write a message'
+                note ? 'Write a note' : cur.busy ? advancedRun ? 'Ask a question or revise the task' : 'Write a follow-up' : placeholder
               }
               readOnly={sending}
               value={draft}
@@ -1396,7 +1376,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                 }
               }}
               onChange={(e) => {
-                D(e.target.value);
+                typeMessage(e.target.value);
                 suggest(e.target.value, e.target.selectionStart);
               }}
               onBlur={() => T(false)}
@@ -1404,7 +1384,8 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing) return;
                 if (choices.length) {
-                  if ((e.key === 'Tab' || e.key === 'Enter') && !e.shiftKey) {
+                  const exactMention = trigger?.kind === '@' && choices[choice]?.toLowerCase() === '@' + trigger.query.toLowerCase();
+                  if ((e.key === 'Tab' || (e.key === 'Enter' && !exactMention)) && !e.shiftKey) {
                     e.preventDefault();
                     complete(choices[choice] || choices[0]);
                     return;
@@ -1426,7 +1407,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                 }
               }}
             />
-            <div className="bar">
+            <div className={targets.length > 1 ? 'bar group' : 'bar'}>
               <input
                 hidden
                 type="file"
@@ -1480,39 +1461,10 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                     Models
                   </button>
                 )}
+                {!note && <Recipients targets={targets} image={generating}
+                  sequential={targets.length > 1 && workflow === 'sequential'} choose={setAudience}/>}
                 <div className="sendOptions">
-                  {generating ? <small>Image only</small> : project?.root && (
-                    <select
-                      aria-label="Workspace mode"
-                      title="Keep this choice for this chat. Auto chooses a mode per message."
-                      value={chosen}
-                      onChange={(e) => {
-                        void api('mode', {
-                          room: active,
-                          mode: e.target.value,
-                          workspaceKey: project.workspaceKey,
-                        })
-                          .then(refresh)
-                          .catch(fail);
-                        localStorage.setItem(modeKey, e.target.value);
-                        setSelectedMode({ key: modeKey, value: e.target.value });
-                        setAccess('');
-                        setDelegation(false);
-                      }}
-                    >
-                      <option value="auto">
-                        Auto
-                        {targets.length && draft.trim()
-                          ? routing
-                            ? ' / Decide'
-                            : ' / ' + modeNames[preview.access]
-                          : ''}
-                      </option>
-                      <option value="discuss">Discuss</option>
-                      <option value="plan">Plan</option>
-                      {project.write && <option value="build">Build</option>}
-                    </select>
-                  )}
+                  {generating && <small>Image only</small>}
                   {!generating && (targets.length > 1 || leadBuild) && (
                     <select
                       aria-label="Reply mode"
@@ -1794,6 +1746,10 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
               )}
               {modal === 'Message options' && (
                 <>
+                  {phone && form.by === 'user' && <>
+                    <button className="row" onClick={() => {close(); replyTo(form)}}><Reply /> Reply</button>
+                    <button className="row" onClick={() => {close(); copy(form.text)}}><Copy /> Copy</button>
+                  </>}
                   {!cur.busy && lastUser && !lastUser.historical && lastUser.id === form.id &&
                     !visible.slice(visible.indexOf(lastUser)).some(x => x.by === 'tool' || x.patch) && (
                     <button className="row" onClick={() => editLastMessage(lastUser)}>
@@ -2247,7 +2203,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                   <Evidence request={action} fail={fail} />
                 </>
               )}
-              {modal==='General' && <><DefaultAgent value={form.defaultAgent} change={id=>editField('defaultAgent',id)}/>
+              {modal==='General' && <><Appearance value={form.appearance} change={value=>editField('appearance',value)}/><DefaultAgent value={form.defaultAgent} change={id=>editField('defaultAgent',id)}/>
                   <label className="toggle">
                     <input type="checkbox" checked={!!form.developerMode}
                       onChange={e => editField('developerMode', e.target.checked)} />
@@ -2494,6 +2450,10 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                           await api('settings', { settings: choices });
                           setOnce(undefined);
                         }
+                      } else if (modal === 'General') {
+                        const { appearance, ...settings } = form;
+                        await api('settings', { settings });
+                        saveAppearance(appearance);
                       } else await api('settings', { settings: form });
                       close();
                       toast(modal === 'Review action' ? 'Result added to chat' : 'Saved');
@@ -2548,4 +2508,6 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     </div>
   );
 }
-createRoot(document.getElementById('root')!).render(<Meetup />);
+const mount = () => createRoot(document.getElementById('root')!).render(<Meetup />);
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount, {once:true});
+else mount();

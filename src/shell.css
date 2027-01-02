@@ -1,15 +1,9 @@
-/* Navigation and everyday chat */
-body {
-  --ink: #24262b;
-  --signal: #bd3e24;
-  --paper: #fff;
-  --focus: #526988;
-}
+/* Navigation, header, menus and entry screens. Color tokens are in style.css. */
 .app {
   background: var(--paper);
 }
 button {
-  border-radius: 6px;
+  border-radius: 7px;
 }
 :focus-visible,
 .bar select:focus-visible {
@@ -21,66 +15,112 @@ button {
   outline: none;
 }
 a {
-  color: #334f74;
+  color: var(--accent);
   text-underline-offset: 3px;
 }
+
+/* Brand mark. --logo supplies the lighter drawing in dark mode. */
+img[src='/icon.svg'] {
+  width: 34px;
+  height: auto;
+  aspect-ratio: 40 / 32;
+  flex: none;
+  content: var(--logo, normal);
+}
+.brand,
+.wordmark {
+  font-family: var(--brand);
+  font-size: 29px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -0.8px;
+  color: var(--ink);
+}
 .brand {
-  font-size: 17px;
-  padding: 0 9px;
+  height: 78px;
+  padding: 0 3px 0 10px;
   gap: 9px;
-  letter-spacing: -0.35px;
 }
-.brand img,
-.wordmark img {
-  width: 25px;
+.wordmark {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
+
+/* Sidebar */
 aside {
-  background: #f6f6f7;
-  border-color: #e7e7e9;
+  width: 266px;
+  padding: 0 14px;
+  background: var(--sidebar);
+  border-color: var(--line);
 }
 aside .row,
 aside .menuToggle {
-  font-size: 13.5px;
+  font-size: 14px;
   line-height: 20px;
-  padding: 7px 10px;
+  padding: 8px 11px;
   font-weight: 450;
-  color: #393b42;
+  color: var(--ink-2);
 }
-aside .search:focus-within {
-  border-color: var(--focus);
+aside .row {
+  margin-bottom: 1px;
 }
-aside .search {
-  margin: 1px 2px 12px;
-  padding: 7px 9px;
-  border-color: #dedfe3;
-  border-radius: 7px;
-  box-shadow: 0 1px 1px #20242b04;
-}
-.search input::placeholder {
-  color: #71747c;
-}
-aside .cap {
-  font-size: 12px;
-  font-weight: 550;
-  margin: 17px 0 4px;
+aside .row > svg {
+  width: 17px;
+  color: var(--muted);
 }
 aside .row.new,
-.inboxLink {
+aside .inboxLink,
+aside .proj .row {
   font-weight: 500;
+  color: var(--ink);
+}
+aside .selected,
+aside .selected:hover {
+  font-weight: 600;
+}
+aside .search {
+  margin: 0 0 1px;
+  padding: 7px 10px;
+  gap: 11px;
+  font-size: 14px;
+  line-height: 20px;
+  border-color: transparent;
+  border-radius: 7px;
+  background: transparent;
+}
+aside .search:hover {
+  background: var(--hover);
+}
+aside .search:focus-within {
+  border-color: var(--accent-line);
+  background: var(--surface);
+}
+aside .search input {
+  padding: 0;
+}
+aside .search input::placeholder {
+  color: var(--ink);
+  font-weight: 500;
+}
+aside .search input:focus::placeholder {
+  color: var(--muted);
+  font-weight: 400;
+}
+aside .search .icon {
+  padding: 2px;
+  min-width: 22px;
+}
+aside .cap {
+  font-size: 12.5px;
+  font-weight: 500;
+  margin: 24px 0 5px;
+  padding-left: 11px;
 }
 .inboxLink small,
 .flyout small {
   margin-left: auto;
   font-variant-numeric: tabular-nums;
-}
-aside .row > svg {
-  width: 16px;
-  color: #696c74;
-}
-aside .selected,
-aside .selected:hover {
-  color: var(--ink) !important;
-  font-weight: 550;
 }
 .proj {
   gap: 1px;
@@ -94,42 +134,46 @@ aside .selected:hover {
   margin-right: 2px;
 }
 .proj.current .row {
-  font-weight: 550;
+  font-weight: 600;
 }
 .proj.current .row svg:first-child {
-  color: var(--signal);
+  color: var(--accent);
 }
 .nested {
-  margin: 2px 0 6px 18px;
-  padding-left: 8px;
-  border-color: #d9dade;
+  margin: 1px 0 7px 19px;
+  padding-left: 9px;
+  border-color: var(--line-strong);
 }
 .nested .row {
-  font-size: 13px;
+  font-size: 13.5px;
+  padding: 7px 10px;
 }
 .foot {
-  padding: 8px 0 10px;
+  margin: 0 -14px;
+  padding: 10px 12px max(12px, env(safe-area-inset-bottom));
 }
+
+/* Menus */
 .menu {
   position: relative;
   flex: none;
 }
 .menuToggle {
-  color: #626771;
+  color: var(--muted);
   padding: 7px;
   min-height: 32px;
 }
 .menuToggle.active,
-.bar .active {
+.bar .quiet.active {
   background: var(--selected);
-  color: var(--ink);
+  color: var(--accent-ink);
 }
 .accountMenu .menuToggle {
   width: 100%;
   text-align: left;
   justify-content: flex-start;
-  gap: 10px;
-  font-weight: 550;
+  gap: 11px;
+  font-weight: 600;
   color: var(--ink);
 }
 .accountMenu .menuToggle span:nth-child(2) {
@@ -144,6 +188,10 @@ aside .selected:hover {
   margin-left: auto;
   color: var(--muted);
 }
+.accountMenu .avatar {
+  width: 32px;
+  height: 32px;
+}
 .flyout {
   position: absolute;
   top: calc(100% + 6px);
@@ -154,13 +202,11 @@ aside .selected:hover {
   max-height: min(390px, 65dvh);
   overflow: auto;
   z-index: 5;
-  background: white;
+  background: var(--surface);
   padding: 5px;
-  border: 1px solid #dedfe2;
-  box-shadow:
-    0 8px 24px #15171a16,
-    0 2px 5px #15171a08;
-  border-radius: 10px;
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  border-radius: 11px;
 }
 .flyout button {
   display: flex;
@@ -175,7 +221,7 @@ aside .selected:hover {
 }
 .flyout svg {
   width: 16px;
-  color: #666973;
+  color: var(--muted);
 }
 .flyout hr {
   border: 0;
@@ -194,15 +240,17 @@ aside .selected:hover {
   left: auto;
   right: 0;
 }
+
+/* Header */
 header {
-  height: 60px;
-  padding: 0 20px;
-  gap: 7px;
-  border-color: #ededee;
+  height: 64px;
+  padding: 0 26px 0 28px;
+  gap: 8px;
+  border-color: var(--line);
 }
 .crumb button {
   padding: 5px 4px;
-  font-size: 13px;
+  font-size: 14px;
 }
 .crumb button span {
   overflow: hidden;
@@ -214,257 +262,53 @@ header {
 }
 .crumb .title {
   font-size: 14px;
-  letter-spacing: -0.15px;
+  letter-spacing: -0.1px;
 }
 header .taskButton,
 header .access,
 .pendingLink {
   white-space: nowrap;
   flex-shrink: 0;
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 500;
-  color: #464950;
+  color: var(--ink-2);
   padding: 6px 9px;
   gap: 6px;
+  border-radius: 7px;
   background: none;
 }
 header .access {
-  color: #73767e;
-  font-size: 12px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.workspaceMode {
+  flex: none;
+  max-width: 170px;
+  padding: 6px 7px;
+  border-radius: 7px;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--ink-2);
+  text-overflow: ellipsis;
+  cursor: pointer;
 }
 header .taskButton:hover,
 header .access:hover,
+.workspaceMode:hover,
 .pendingLink:hover {
-  background: var(--soft);
+  background: var(--hover);
 }
 .pendingLink b {
-  color: var(--signal);
+  color: var(--accent);
 }
-.bottom,
-.messages {
-  width: min(784px, calc(100% - 72px));
+@media (min-width: 780px) {
+  /* The open sidebar already carries the mark. */
+  .app:not(.collapsed) header img[src='/icon.svg'] {
+    display: none;
+  }
 }
-.bottom {
-  padding: 12px 0 max(14px, env(safe-area-inset-bottom));
-}
-.emptyChat .thread {
-  display: none;
-}
-.emptyChat .bottom {
-  margin-block: auto;
-  padding-bottom: clamp(30px, 12vh, 126px);
-  width: min(690px, calc(100% - 72px));
-}
-.emptyChat {
-  overflow-y: auto;
-}
-.welcome h1 {
-  font-size: 26px;
-  line-height: 1.25;
-  letter-spacing: -0.7px;
-  margin: 0 0 22px;
-  overflow-wrap: anywhere;
-  font-weight: 600;
-}
-.members {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0 0 13px;
-  flex-wrap: wrap;
-  font-size: 14px;
-}
-.members > span {
-  color: var(--muted);
-  margin-right: 4px;
-}
-.members button {
-  padding: 6px 10px;
-  border: 1px solid var(--line);
-  font-size: 13px;
-  gap: 6px;
-  font-weight: 500;
-}
-.members .avatar {
-  width: 18px;
-  height: 18px;
-  background: transparent;
-  color: #383a41;
-}
-.members .avatar svg {
-  width: 100%;
-  height: 100%;
-}
-.members button[aria-pressed='true'] {
-  background: var(--ink);
-  border-color: var(--ink);
-  color: white;
-}
-.members button[aria-pressed='true'] .avatar {
-  color: white;
-}
-.members .everyone {
-  color: #5f626a;
-  border-color: transparent;
-}
-.members button > svg {
-  width: 13px;
-}
-.composer {
-  background: white;
-  border-color: #d6d7da;
-  box-shadow:
-    0 1px 2px #191a1d0a,
-    0 4px 16px #191a1d06;
-  padding: 14px 12px 10px;
-}
-.composer:focus-within {
-  border-color: #979ba3;
-  box-shadow: 0 1px 3px #191a1d10;
-}
-.composer textarea {
-  padding: 1px 6px;
-  min-height: 48px;
-  max-height: min(28dvh, 210px);
-  line-height: 1.55;
-  font-size: 15.5px;
-}
-.emptyChat .composer textarea {
-  min-height: 86px;
-}
-.bar {
-  margin-top: 7px;
-  gap: 4px;
-  flex-wrap: wrap;
-}
-.bar select {
-  font-size: 13px;
-  background: transparent;
-  font-weight: 500;
-  color: #494b52;
-  padding: 5px 4px;
-  border-radius: 5px;
-  cursor: pointer;
-}
-.bar select:hover {
-  background: var(--soft);
-}
-.sendOptions {
-  margin-left: auto;
-  display: flex;
-  gap: 3px;
-  align-items: center;
-  min-width: 0;
-  max-width: 100%;
-}
-.bar .send {
-  flex: none;
-  width: 33px;
-  height: 33px;
-  border-radius: 9px;
-  padding: 6px;
-  margin-left: 7px;
-}
-.bar .send:disabled {
-  background: #ebebee;
-  color: #95979e;
-  opacity: 1;
-}
-.hint {
-  justify-content: flex-start;
-  min-height: 22px;
-  gap: 6px;
-  font-size: 12px;
-  margin: 7px 3px 0;
-}
-.hint span {
-  color: var(--muted);
-  font-weight: 400;
-}
-.hint button {
-  margin-left: auto;
-}
-.messages {
-  padding: 36px 0 10px;
-}
-.messages article {
-  gap: 13px;
-  margin-bottom: 26px;
-}
-.messages .meta {
-  height: auto;
-  min-height: 27px;
-  gap: 9px;
-  flex-wrap: wrap;
-  margin-bottom: 3px;
-}
-.messages .meta time {
-  color: #777a82;
-}
-.messages .content {
-  font-size: 15.5px;
-  line-height: 1.62;
-}
-.messages .md p:first-child {
-  margin-top: 0;
-}
-.messages .md p:last-child {
-  margin-bottom: 0;
-}
-.messages .md table {
-  font-size: 14px;
-  min-width: 52%;
-  margin: 14px 0;
-}
-.messages .md td,
-.messages .md th {
-  border: 0;
-  border-bottom: 1px solid var(--line);
-  padding: 7px 12px;
-}
-.messages .md th {
-  background: var(--soft);
-  font-weight: 550;
-}
-.messages .avatar,
-.accountMenu .avatar {
-  width: 29px;
-  height: 29px;
-  border-radius: 8px;
-  background: #f0f0f2;
-  color: #363a40;
-}
-.avatar.user {
-  background: #34373d;
-  color: white;
-  font-weight: 550;
-  font-size: 13px;
-}
-.avatar.chatgpt {
-  color: #313740;
-}
-.avatar.claude {
-  color: #aa452f;
-}
-.avatar.gemini {
-  color: #465579;
-}
-.plain mark {
-  color: #344862;
-  background: #eef1f5;
-}
-.messages .flag {
-  background: transparent;
-  color: var(--muted);
-  font-size: 11.5px;
-  padding: 0;
-}
-.messages .retry {
-  font-size: 12px;
-}
-.actions {
-  height: 26px;
-}
+
+/* Panels and dialogs */
 .development {
   background: var(--soft);
   color: var(--ink);
@@ -477,8 +321,13 @@ header .access:hover,
   font-size: 17px;
   font-weight: 600;
 }
+.fields input:not([type='checkbox']),
+.fields select,
+.fields textarea {
+  border-color: var(--field-line);
+}
 .profiles {
-  background: #fafafa;
+  background: var(--sidebar);
   color: var(--ink);
 }
 .chooser h1 {
@@ -492,8 +341,16 @@ header .access:hover,
   height: 84px;
   border-radius: 20px;
 }
+.chooser .portrait {
+  border: 1px solid #ffffff24;
+}
 .chooser .portrait b {
   font-size: 25px;
+}
+.chooser input {
+  border: 1px solid var(--field-line);
+  border-radius: 8px;
+  padding: 9px 12px;
 }
 .profileGrid {
   gap: 8px;
@@ -501,6 +358,43 @@ header .access:hover,
 .profileGrid button {
   font-size: 15px;
 }
+.historyHit > span {
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-weight: 400;
+}
+.loginBox {
+  width: min(420px, 94vw);
+  max-height: 92dvh;
+  padding: 24px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow);
+}
+/* Literal colors: older WebKit does not inherit custom properties here. */
+.loginBox::backdrop { background: #1716158c; }
+.loginBox h2 { font-size: 19px; margin: 0; letter-spacing: -0.3px; }
+.loginBox .loginHost { margin: 4px 0 20px; color: var(--muted); font-size: 13px; }
+.loginBox .loginLink { display: inline-flex; align-items: center; gap: 6px; font-weight: 550; }
+.loginBox small { display: block; margin-top: 5px; }
+.loginBox label { display: block; font-weight: 550; font-size: 13px; }
+.loginBox input {
+  width: 100%;
+  margin: 6px 0 0;
+  font-size: 16px;
+  border: 1px solid var(--field-line);
+  border-radius: 7px;
+  padding: 9px 10px;
+}
+.loginBox input:focus { outline: 2px solid var(--focus); }
+.loginActions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 24px; flex-wrap: wrap; }
+.loginBox [role="alert"] { font-size: 13px; color: var(--danger); }
+.deviceCode { display: block; font: 600 22px var(--mono); letter-spacing: 0.07em; user-select: all; }
+
 @media (max-width: 980px) {
   .taskButton span,
   .pendingLink span {
@@ -515,246 +409,61 @@ header .access:hover,
     width: min(300px, 90vw);
   }
   header {
-    height: 54px;
+    height: 56px;
     padding: 0 10px;
-    gap: 3px;
-  }
-  header .taskButton,
-  header .access,
-  .pendingLink {
-    padding: 7px;
-  }
-  .crumb .title {
-    font-size: 14px;
-  }
-  .bottom,
-  .messages,
-  .emptyChat .bottom {
-    width: calc(100% - 28px);
-  }
-  .bottom {
-    padding-bottom: max(7px, env(safe-area-inset-bottom));
-  }
-  .messages {
-    padding-top: 22px;
-  }
-  .messages article {
-    gap: 9px;
-  }
-  .messages .content {
-    font-size: 15px;
-  }
-  .messages .meta {
-    gap: 6px;
-  }
-  .messages .avatar {
-    width: 25px;
-    height: 25px;
-  }
-  .members {
-    gap: 5px;
-    font-size: 13px;
-  }
-  .members button {
-    padding: 6px;
-    font-size: 12px;
     gap: 4px;
   }
-  .members .avatar {
-    width: 15px;
-    height: 15px;
+  header > .icon,
+  header .menuToggle {
+    min-width: 36px;
+    min-height: 36px;
   }
-  .members > span {
+  header img[src='/icon.svg'] {
+    width: 28px;
+    margin-right: 5px;
+  }
+  .crumb .title {
+    font-size: 15px;
+  }
+  /* Workspace is in the overflow menu at this width. */
+  header .taskButton {
     display: none;
   }
-  .bar select {
-    max-width: 110px;
-    padding-inline: 2px;
-    font-size: 12px;
+  /* The lock or shield stays visible. Its title names the permission. */
+  header .access span {
+    display: none;
   }
-  .bar .send {
-    margin-left: 2px;
+  header .access,
+  .pendingLink {
+    min-height: 36px;
+    padding: 7px;
   }
-  .bar {
-    gap: 1px;
-  }
-  .composer textarea {
-    font-size: 16px;
-    padding: 1px 3px;
-  }
-  .hint {
-    font-size: 11.5px;
+  .workspaceMode {
+    max-width: 112px;
+    min-height: 36px;
+    padding-inline: 4px;
+    font-size: 13px;
   }
   .flyout button {
     min-height: 40px;
   }
-  .messages .retry {
-    padding: 4px 0;
-  }
-  .meta .actions {
-    margin-left: auto;
-  }
-  .emptyChat .bottom {
-    padding-bottom: 9vh;
-  }
-  .welcome h1 {
-    font-size: 23px;
-    margin-bottom: 18px;
+}
+@media (max-width: 365px) {
+  .workspaceMode {
+    max-width: 88px;
   }
 }
-@media (max-height: 570px) {
-  .emptyChat .bottom {
-    padding-bottom: 5px;
-  }
-  .emptyChat .composer textarea {
-    min-height: 48px;
-  }
-  .welcome h1 {
-    display: none;
-  }
-  .bar .flyout {
-    max-height: 42dvh;
-  }
-}
-
 @media (hover: hover) and (pointer: fine) {
   .proj:not(.current):not(:hover):not(:focus-within) > .icon {
     opacity: 0;
   }
 }
-@media (max-width: 510px) {
-  header .access {
-    font-size: 11.5px;
-    gap: 4px;
-    padding-inline: 4px;
-  }
-  header .access svg {
-    display: none;
-  }
-  .members {
-    gap: 4px;
-  }
-  .members button {
-    padding: 7px 5px;
-  }
-  .members button > svg {
-    display: none;
-  }
-  .bar .sendOptions {
-    flex: 0 1 auto;
-    max-width: calc(100% - 66px);
-  }
-  .bar select {
-    min-width: 0;
-    text-overflow: ellipsis;
-  }
-  .bar .quiet {
-    order: 1;
-  }
-  .hint {
-    text-align: left;
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
   }
 }
-@media (max-width: 375px) {
-  .members button .avatar {
-    display: none;
-  }
-}
-.emptyChat .bar .flyout {
-  max-height: min(390px, 49dvh);
-}
-@media (max-height: 570px) {
-  .emptyChat .bar .flyout {
-    max-height: 38dvh;
-  }
-}
-.historyHit > span {
-  display: -webkit-box;
-  -webkit-line-clamp: 4;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  font-weight: 400;
-}
-article.historyMatch {
-  outline: 1px solid #c5c9d1;
-  outline-offset: 6px;
-}
-.messages .retry.failedReply {
-  opacity: 1;
-}
-@media (max-width: 779px) {
-  .actions [title='Remember this'] {
-    display: none;
-  }
-  .actions .icon {
-    width: 32px;
-    height: 32px;
-  }
-}
-@media (hover: none) {
-  .actions {
-    opacity: 1;
-  }
-}
-
-.picturePreview {
-  display: block;
-  max-width: 100%;
-  margin-bottom: 10px;
-  padding: 0;
-  cursor: zoom-in;
-}
-.picturePreview .attachment {
-  max-width: min(100%, 540px);
-  max-height: 360px;
-  border: 1px solid var(--line);
-}
-.pictureDialog {
-  padding: 8px 12px 12px;
-  border: none;
-  border-radius: 10px;
-  max-width: 97vw;
-  max-height: 96dvh;
-}
-.pictureDialog::backdrop { background: #121315bc; }
-.pictureDialog div {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-.pictureDialog img {
-  display: block;
-  max-width: 100%;
-  max-height: calc(96dvh - 62px);
-  object-fit: contain;
-}
-
-.loginBox {
-  width: min(420px, 94vw);
-  max-height: 92dvh;
-  padding: 24px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: white;
-  color: var(--ink);
-  box-shadow: 0 12px 48px #18192124;
-}
-.loginBox::backdrop { background: #10131b61; }
-.loginBox h2 { font-size: 19px; margin: 0; letter-spacing: -0.3px; }
-.loginBox .loginHost { margin: 4px 0 20px; color: var(--muted); font-size: 13px; }
-.loginBox .loginLink { display: inline-flex; align-items: center; gap: 6px; font-weight: 550; }
-.loginBox small { display: block; margin-top: 5px; }
-.loginBox label { display: block; font-weight: 550; font-size: 13px; }
-.loginBox input {
-  width: 100%;
-  margin: 6px 0 0;
-  font-size: 16px;
-  border: 1px solid #b5b7bd;
-  border-radius: 7px;
-  padding: 9px 10px;
-}
-.loginBox input:focus { outline: 2px solid var(--focus); }
-.loginActions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 24px; flex-wrap: wrap; }
-.loginBox [role="alert"] { font-size: 13px; color: #993d2c; }
-.deviceCode { display: block; font: 600 22px ui-monospace, monospace; letter-spacing: 0.07em; user-select: all; }
-.messages .reconnect { margin-right: 12px; }

@@ -62,7 +62,8 @@ test(
       });
       try {
         fake = async () => ({ text: 'fixture' });
-        const page = await browser.newPage();
+        const context = await browser.newContext();
+        const page = await context.newPage();
         page.setDefaultTimeout(4000);
         await api('room', { title: 'Room A', project: '', rules: '' });
         const roomB = (await api('new')).id;
@@ -82,12 +83,35 @@ test(
         const msg=page.locator('.composer textarea');
         const send=page.locator('button[title=Send]');
         const recipient=(name)=>page.locator('.recipients').getByRole('button',{name,exact:true});
+        const checked = () => page.locator('.recipients [aria-pressed=true]').evaluateAll(nodes =>
+          nodes.map(n => n.getAttribute('aria-label') || n.innerText.trim()));
+        await page.waitForFunction(() => document.querySelector('.recipients [aria-pressed=true]'));
+        assert.deepEqual(await checked(), ['Codex']);
+        await recipient('Gemini').click();
+        assert.deepEqual(await checked(), ['Codex', 'Gemini']);
+        await recipient('Codex').click();
+        assert.deepEqual(await checked(), ['Gemini']);
+        await recipient('Claude').click();
+        await recipient('Codex').click();
+        await page.getByLabel('Reply mode').selectOption('sequential');
+        assert.deepEqual(await page.locator('.recipients .turnNumber').allTextContents(), ['3','1','2']);
+        await recipient('Deselect all').click();
+        await page.setViewportSize({ width: 360, height: 740 });
+        await recipient('All three').click();
+        assert.equal(await page.locator('.composer').evaluate(el => el.scrollWidth <= el.clientWidth), true);
+        await recipient('Deselect all').click();
+        await page.setViewportSize({ width: 1280, height: 800 });
+        if (await page.locator('.app.collapsed').count())
+          await page.getByRole('button', {name: 'Show sidebar'}).click();
         const literal='Compare hello@claude.com with the sample `@gemini`';
         await msg.fill(literal);
         await recipient('All three').click();
         assert.equal(await msg.inputValue(),literal);
-        await recipient('Clear').click();
+        await recipient('Deselect all').click();
         assert.ok(await send.isDisabled());
+        await msg.press('Enter');
+        assert.equal(await msg.inputValue(),literal);
+        assert.equal(calls.length,0);
         await recipient('Codex').click();
         await send.click();
         await page.getByText('fixture',{exact:true}).waitFor();
@@ -158,6 +182,41 @@ test(
         await page.getByText('Review completed on retry').waitFor();
 
         const button=name=>page.getByRole('button',{name,exact:true});
+        // Check the actual root and native controls, including before sign-in
+        // on a second tab. A stored override must win over the browser theme.
+        await page.emulateMedia({ colorScheme: 'dark' });
+        await page.waitForFunction(() => getComputedStyle(document.documentElement).colorScheme === 'dark');
+        const scheme = tab => tab.evaluate(() => getComputedStyle(document.documentElement).colorScheme);
+        assert.equal(await scheme(page), 'dark');
+        await page.locator('.accountMenu .menuToggle').click();
+        await button('General').click();
+        const appearance = page.getByRole('group', {name:'Appearance'});
+        assert.equal(await appearance.locator('[aria-pressed=true]').innerText(), 'System');
+        await button('Light').click();
+        assert.equal(await scheme(page), 'light');
+        await button('Cancel').click();
+        assert.equal(await scheme(page), 'dark');
+        async function setTheme(label) {
+          await page.locator('.accountMenu .menuToggle').click();
+          await button('General').click();
+          await button(label).click();
+          await button('Save changes').click();
+          await page.locator('.dialog').waitFor({state:'hidden'});
+        }
+        await setTheme('Light');
+        const second = await page.context().newPage();
+        try {
+          await second.emulateMedia({ colorScheme: 'dark' });
+          await second.goto('http://127.0.0.1:' + port);
+          assert.equal(await scheme(second), 'light');
+          await setTheme('System');
+          await second.waitForFunction(() => !document.documentElement.hasAttribute('data-theme'), null, {timeout:3000});
+          assert.equal(await scheme(second), 'dark');
+        } finally {
+          await second.close();
+        }
+        await page.emulateMedia({ colorScheme: 'light' });
+        await page.waitForFunction(() => getComputedStyle(document.documentElement).colorScheme === 'light');
         async function newChat(title){
           room=(await api('new')).id;
           await api('room',{title,project:'',rules:''});
@@ -167,7 +226,7 @@ test(
         async function setDefault(id){
           await page.locator('.accountMenu .menuToggle').click();
           await button('General').click();
-          await page.locator('.dialog select').selectOption(id);
+          await page.getByLabel('Default assistant').selectOption(id);
           await button('Save changes').click();
           await page.locator('.dialog').waitFor({state:'hidden'});
           assert.equal((await api('state')).settings.defaultAgent,id);
@@ -185,6 +244,16 @@ test(
         assert.equal(probes[0],'chatgpt');
         assert.ok(!probes.includes(undefined),'Healthy default should not wait for a full account check');
         assert.equal(await page.locator('[aria-label="Reply mode"]').count(),0);
+        const user = page.locator('article.user').last();
+        await user.hover();
+        await user.getByRole('button',{name:'Message options'}).click();
+        await button('Edit and replace last turn').click();
+        await msg.fill('@ge');
+        await msg.press('Tab');
+        assert.deepEqual(await checked(), ['Gemini']);
+        await msg.fill('@gemini Check this');
+        assert.deepEqual(await checked(), ['Gemini']);
+        await page.locator('.composer [title=Cancel]').click();
         await setDefault('gemini');
         await newChat('Changed default test');
         await ask('New question','gemini');
@@ -204,6 +273,25 @@ test(
         await ask('Hello again','gemini');
         assert.ok(probes.includes(undefined),'Unavailable default must check the alternatives');
         assert.deepEqual(await api('availability'),['gemini','claude']);
+        await newChat('Ordered replies');
+        await msg.fill('@claude @gemini Check my assumption');
+        await page.getByLabel('Reply mode').selectOption('sequential');
+        const from = calls.length;
+        await send.click();
+        await page.waitForFunction(() => document.querySelectorAll('article').length === 3);
+        await page.getByText('Reply received', {exact:true}).last().waitFor();
+        assert.deepEqual(calls.slice(from).map(x=>x.id), ['claude', 'gemini']);
+        assert.equal(await page.locator('.replyLinks').count(), 1);
+        await newChat('Compare replies');
+        await msg.fill('@gemini @claude Compare these answers');
+        await page.getByLabel('Reply mode').selectOption('synthesis');
+        await send.click();
+        await page.waitForFunction(()=>document.querySelectorAll('article').length >= 4 && !document.querySelector('.composer button[title^=Stop]'));
+        const firstOpinion=(await api('chat')).messages.find(m=>m.role==='opinion'&&m.by==='gemini');
+        const link=page.locator('.replyLinks a').first();
+        assert.equal(await link.getAttribute('href'), '#message-'+firstOpinion.id);
+        await link.click();
+        await page.waitForFunction(id=>document.activeElement.id==='message-'+id,firstOpinion.id);
       } finally {
         await browser.close();
       }

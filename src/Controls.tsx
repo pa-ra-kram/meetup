@@ -14,11 +14,16 @@ import {
   MoreHorizontal,
   ListChecks,
   ShieldCheck,
+  ShieldQuestionMark,
+  Lock,
+  PanelLeft,
+  ChevronRight,
+  Menu as MenuIcon,
   MessageSquare,
   Paperclip,
   ImagePlus,
 } from 'lucide-react';
-import { Avatar } from './chat-ui';
+import { IconButton, Avatar } from './chat-ui';
 
 type Action = () => void;
 type Props = {
@@ -126,7 +131,10 @@ export function AccountMenu({
         </>
       }
     >
-      <button onClick={() => settings('General')}><Settings2/>General</button>
+      <button onClick={() => settings('General')}>
+        <Settings2 />
+        General
+      </button>
       <button onClick={() => settings('Profile & memory')}>
         <Brain />
         Profile & memory
@@ -155,7 +163,138 @@ export function AccountMenu({
     </Menu>
   );
 }
-export function ChatMenu({
+type HeaderProps = {
+  collapsed: boolean;
+  showSidebar: Action;
+  phone: boolean;
+  title: string;
+  project?: { title?: string; root?: string; workspaceKey?: string; permission?: string; write?: boolean };
+  projectAccess: string;
+  pending: number;
+  tasks: number;
+  generating: boolean;
+  chosen: string;
+  autoLabel: string;
+  changeMode: (mode: string) => void;
+  open: Open;
+  settings: Action;
+  edit: Action;
+  openChanges: Action;
+};
+
+export function ChatHeader({
+  collapsed,
+  showSidebar,
+  phone,
+  title,
+  project,
+  projectAccess,
+  pending,
+  tasks,
+  generating,
+  chosen,
+  autoLabel,
+  changeMode,
+  open,
+  settings,
+  edit,
+  openChanges,
+}: HeaderProps) {
+  return (
+    <header>
+      {collapsed && (
+        <IconButton title="Show sidebar" click={() => showSidebar()}>
+          {phone ? <MenuIcon /> : <PanelLeft />}
+        </IconButton>
+      )}
+      {phone && <img className="mobileMark" src="/icon.svg" width={26} height={21} alt="Meetup" />}
+      <div className="crumb">
+        {project && (
+          <button title="Project brief" onClick={() => open('Project brief')}>
+            <span>{project.title}</span>
+            <ChevronRight />
+          </button>
+        )}
+        <button className="title" title={title} onClick={settings}>
+          {title}
+        </button>
+      </div>
+      <div className="grow" />
+      {!generating && project?.root && (
+        <select
+          className="workspaceMode"
+          aria-label="Workspace mode"
+          title="Keep this choice for this chat. Auto chooses a mode per message."
+          value={chosen}
+          onChange={(e) => changeMode(e.target.value)}
+        >
+          <option value="auto">{autoLabel}</option>
+          <option value="discuss">Discuss</option>
+          <option value="plan">Plan</option>
+          {project.write && <option value="build">Build</option>}
+        </select>
+      )}
+      {project?.root && (
+        <button
+          className="access"
+          aria-label={'Project permissions / ' + projectAccess}
+          title={'Project permissions / ' + projectAccess}
+          onClick={edit}
+        >
+          {!project.write ? (
+            <Lock />
+          ) : project.permission === 'trusted' ? (
+            <ShieldCheck />
+          ) : (
+            <ShieldQuestionMark />
+          )}
+          <span>
+            {project.permission === 'trusted'
+              ? 'Trusted'
+              : project.permission === 'review'
+                ? 'Approval required'
+                : projectAccess}
+          </span>
+        </button>
+      )}
+      {pending > 0 && project?.root && (
+        <button
+          title="Pending changes"
+          aria-label={'Pending changes: ' + pending}
+          className="pendingLink"
+          onClick={openChanges}
+        >
+          <FileText />
+          <span>Changes</span> <b>{pending}</b>
+        </button>
+      )}
+      {!phone && project?.root && project.workspaceKey && (
+        <button
+          aria-label="Workspace"
+          title="Workspace"
+          className="taskButton"
+          onClick={() => open('Workspace')}
+        >
+          <FolderOpen />
+          <span>Files</span>
+        </button>
+      )}
+      <ChatMenu
+        project={!!project}
+        edit={edit}
+        tasks={tasks}
+        changes={openChanges}
+        chat={settings}
+        open={open}
+        workspace={!!project?.root}
+        openWorkspace={phone && project?.root && project.workspaceKey ? () => open('Workspace') : undefined}
+        access={projectAccess}
+      />
+    </header>
+  );
+}
+
+function ChatMenu({
   open,
   project,
   edit,
@@ -164,6 +303,7 @@ export function ChatMenu({
   chat,
   access,
   workspace,
+  openWorkspace,
 }: {
   open: Open;
   project: boolean;
@@ -173,6 +313,7 @@ export function ChatMenu({
   chat: Action;
   access: string;
   workspace: boolean;
+  openWorkspace?: Action;
 }) {
   return (
     <Menu placement="alignRight" label="Chat and project options" trigger={<MoreHorizontal />}>
@@ -191,6 +332,12 @@ export function ChatMenu({
             <FileText />
             Project brief
           </button>
+          {openWorkspace && (
+            <button onClick={openWorkspace}>
+              <FolderOpen />
+              Workspace
+            </button>
+          )}
           <button onClick={() => open('Tasks')}>
             <ListChecks />
             Tasks{tasks > 0 && <small>{tasks}</small>}
@@ -245,7 +392,12 @@ export function ComposeMenu({
       trigger={<Plus />}
       active={blind || note || once}
     >
-      {generate && <button onClick={generate}><ImagePlus />Generate image</button>}
+      {generate && (
+        <button onClick={generate}>
+          <ImagePlus />
+          Generate image
+        </button>
+      )}
       <button onClick={attach}>
         <Paperclip />
         Attach files

@@ -46,13 +46,17 @@ The default loopback installation lets anyone on the Mac choose any profile. On 
 
 The picker displays profile names before sign-in. All profiles share the Mac account, local filesystem, signed-in CLI accounts and subscription quotas. Use separate OS accounts for filesystem isolation.
 
+## Appearance
+
+Choose **General** from the profile menu. **System** follows the device appearance, including its automatic light and dark schedule. Select **Light** or **Dark** to override it in this browser. The choice applies to all profiles in that browser.
+
 ## Control who answers
 
 - Type a message and press Enter to ask Codex. Shift+Enter inserts a line break. Change **Default assistant** under your profile menu in **General** or turn it off to require a choice for new chats and after group replies.
-- If the default is unavailable, Meetup selects the first available assistant in order of Codex, Gemini, Claude. Check the selection above the composer. Follow-ups stay with the last individual you addressed. Reply targets the original author.
+- If the default is unavailable, Meetup selects the first available assistant in order of Codex, Gemini, Claude. Check the selected names in the composer. Follow-ups stay with the last individual you addressed. Reply targets the original author.
 - Select one or more names or type `@codex`, `@gemini`, `@claude` or `@all`. The alias `@chatgpt` also works. Use Tab or Enter to complete a suggestion. Explicit requests never switch assistants automatically.
 - Use **Silent note** to add context without inviting a reply. Notes are visible in later prompts.
-- With several recipients, **Independent** gives them the same starting conversation. **In order** lets each see previous replies in that round. Mentions inside a reply never start another turn.
+- With several recipients, **Independent** gives them the same starting conversation. **In order** lets each see previous replies in that round. The numbers beside the names show who answers first. Mentions inside a reply never start another turn.
 - Use **Message options > Ask independently** to ask a second participant the original question with the preceding history. **No history** leaves out the transcript. Shared instructions, memory and approved decisions still apply.
 
 ## Manage context
@@ -71,7 +75,7 @@ The picker displays profile names before sign-in. All profiles share the Mac acc
 
 Create a project and select a trusted, specific folder. Type `#` to find a file or directory, then press Tab. Check the context before sharing source. References such as `#src/app.tsx` and `#src/` attach up to 25 text files and 200 KB per message.
 
-**Auto** is the default for each message. Check the composer for the recipient, selected mode and whether edits will apply locally. Select Discuss, Plan or Build to keep that mode until you change it. The browser remembers the selection for each profile, chat and project permission. Review and retry drafts can override the mode for one turn. Choosing a mode never invites a reply.
+**Auto** is the default for each message. Check the recipient in the composer, the mode in the header and whether edits will apply locally. Select Discuss, Plan or Build to keep that mode until you change it. The browser remembers the selection for each profile, chat and project permission. Review and retry drafts can override the mode for one turn. Choosing a mode never invites a reply.
 
 | Mode | Example | What happens |
 | --- | --- | --- |
@@ -87,7 +91,7 @@ Choose **Project permission** in the project settings. Saving a permission lets 
 - **Review changes** keeps proposed edits pending until you inspect and apply the diff.
 - **Trusted project** saves a checkpoint and automatically applies eligible text edits from an explicit Build request. Check for **Applied automatically** on the reply. Conflicts, partial results with warnings, possible deletions and large truncations stay under review. Meetup allows one active Build turn per folder, including overlapping folders in other projects or profiles on the same service. Wait for review to finish before starting another Build or applying or undoing a patch. Discuss and Plan remain available in other chats. Choose **In order** if later participants should see earlier edits.
 
-MCP actions require approval. Trusted projects can opt into automatic checks. Automatic edits do not commit, publish or deploy. Use the shield beside the mode selector to allow native subagents for a single Plan or Build turn where supported. Codex can run sandboxed commands. Claude has a restricted set of file tools. Gemini uses Antigravity's sandbox and edit settings. Capabilities differ between clients. A working copy does not isolate an untrusted project or CLI from the host.
+MCP actions require approval. Trusted projects can opt into automatic checks. Automatic edits do not commit, publish or deploy. Use the shield in the composer to allow native subagents for a single Plan or Build turn where supported. Codex can run sandboxed commands. Claude has a restricted set of file tools. Gemini uses Antigravity's sandbox and edit settings. Capabilities differ between clients. A working copy does not isolate an untrusted project or CLI from the host.
 
 Review the activity and diff on the reply. Attach the diff to a message for another opinion or run a supported check against the proposed copy. **Apply changes** and **Review undo** check affected files against saved contents. If a file has changed, review a fresh proposal. Undo covers Meetup file edits only. It cannot reverse remote actions or arbitrary command effects.
 
