@@ -1125,7 +1125,7 @@ test('local updater requires the installed project, explicit confirmation and th
   await assert.rejects(api('deployLocal', { confirm: true }), /original profile/);
   await assert.rejects(
     api('deployPreview', {}, { 'X-Meetup-Profile': 'default' }),
-    /installed Trusted project/,
+    /Local updates are disabled/,
   );
 });
 test('Auto recognises scoped edits while protecting read-only and hypothetical requests', () => {

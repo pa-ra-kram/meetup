@@ -75,6 +75,12 @@ export function stageRelease(root, built, expected, verified) {
         throw Error('Unexpected asset ' + name);
       fs.copyFileSync(src, join(work.dir, 'dist', name));
     }
+    // Only an explicit private build may ship the local maintenance controls.
+    const privateBuild = process.env.MEETUP_INTERNAL === '1' ||
+      (!!expected && fs.existsSync(join(import.meta.dirname, 'dist', 'internal')));
+    if (privateBuild !== fs.existsSync(join(built, 'internal')))
+      throw Error('Build type changed. Rebuild before staging this release.');
+    if (privateBuild) fs.writeFileSync(join(work.dir, 'dist', 'internal'), '1', { flag: 'wx' });
     // Rollback must retain the dependencies that were installed at staging.
     // Clone files where supported. Reject links outside the dependency tree.
     const modules=join(root,'node_modules');
@@ -119,6 +125,6 @@ export async function prepareUpdate(project, revision) {
   let candidate;
   const result = await runCheck(project, null, 'verify', undefined, false, (built, verified) => {
     candidate = stageRelease(project.root, built, revision, verified);
-  });
+  }, undefined, fs.existsSync(join(import.meta.dirname, 'dist', 'internal')));
   return { result, candidate };
 }

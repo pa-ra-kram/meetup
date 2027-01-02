@@ -116,6 +116,7 @@ function ProposalVersion({ patch }: { patch: Obj }) {
 
 const providers = ['chatgpt', 'gemini', 'claude'];
 const time = (at: number) => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+declare const __MEETUP_INTERNAL__: boolean;
 function Meetup() {
   // History state belongs to this tab's entry. Fresh visits still show the picker.
   const [id, setId] = useState<string>(() => {
@@ -705,11 +706,11 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
   }
   const shared = patches.find((m) => m.id === cur.draftId);
   const pending = patches.filter((m) => m.patch.state === 'pending');
-  const installed = profileId === 'default' && state.installRoot &&
+  const installed = __MEETUP_INTERNAL__ && profileId === 'default' && state.installRoot &&
     project?.root === state.installRoot && project?.permission === 'trusted';
   const applied = patches.find(m => m.patch.state === 'applied');
   function installUpdate(update: Obj, proposal?: string) {
-    act(async () => {
+    if (__MEETUP_INTERNAL__) act(async () => {
       updateRoom.current = active;
       let appliedHere = false;
       try {
@@ -746,7 +747,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
           return [m.id, { unavailable: true }];
         }
       }));
-      const update = installed && !cur.draftId
+      const update = __MEETUP_INTERNAL__ && installed && !cur.draftId
         ? await action('deployPreview').catch((e: Error) => ({ error: e.message }))
         : null;
       open('Changes', { statuses: Object.fromEntries(entries), update, room: active });
@@ -1012,7 +1013,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
         <Development user={lastUser} messages={cur.messages} busy={cur.busy} inspect={inspectChanges}
           continueRun={text=>{if(!draft.trim()&&!files.length){D(text);setAccess('plan');input.current?.focus()}else toast('Save the current draft first.')}} />
         {state.rehearsal && <div className="updateNotice" role="status">Read-only migration preview. Continue chatting on the workstation.</div>}
-        {installed && applied && !cur.draftId && !cur.busy && !outdated && !updateStep && (
+        {__MEETUP_INTERNAL__ && installed && applied && !cur.draftId && !cur.busy && !outdated && !updateStep && (
           <UpdateShortcut key={JSON.stringify([active, project?.workspaceKey, applied.id])}
             load={() => action('deployPreview')} disabled={working || sending}
             install={update => installUpdate(update)} />
@@ -1636,7 +1637,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                       ? 'Plan and Build include the shared draft. Further edits create a revision for approval.'
                       : 'Plan and Build use the latest files on disk.'}
                   </p>
-                  {form.update && form.room === active && (
+                  {__MEETUP_INTERNAL__ && form.update && form.room === active && (
                     <div className="changeCard localUpdate">
                       <strong>Local Meetup update</strong>
                       {form.update.error ? <div className="warning">{form.update.error}</div> :
@@ -2114,7 +2115,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                     </div>
                   )}
                   <pre>{form.diff}</pre>
-                  {installed && form.verified && form.update && !form.reverse && (
+                  {__MEETUP_INTERNAL__ && installed && form.verified && form.update && !form.reverse && (
                     <UpdateShortcut pending preview={form.update}
                       disabled={!!(working || sending || cur.busy || outdated || form.conflict || form.needsCheck)}
                       install={update => installUpdate(update, form.id)} />

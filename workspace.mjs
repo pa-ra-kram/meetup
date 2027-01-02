@@ -372,7 +372,7 @@ async function checkPort() {
   return port;
 }
 
-async function executeCheck(command, home, port, signal, custom) {
+async function executeCheck(command, home, port, signal, custom, internalBuild = false) {
   const profile = `(version 1)
  (deny default)
  (allow process-exec process-fork sysctl-read mach-lookup file-read-metadata)
@@ -405,6 +405,7 @@ async function executeCheck(command, home, port, signal, custom) {
       TMPDIR: home,
       MEETUP_HOME: join(home, '.test-data'),
       CI: '1',
+      ...(internalBuild && command === 'build' ? { MEETUP_INTERNAL: '1' } : {}),
       GIT_CONFIG_NOSYSTEM: '1',
       npm_config_offline: 'true',
       ...(port ? { MEETUP_TEST_PORT: String(port) } : {}),
@@ -485,7 +486,7 @@ export function inspectSource(project,batch,name) {
   return {name,text:files.get(name),before:base.get(name),snapshot:snapshotId(files)};
 }
 
-export async function runCheck(project, batch, command, signal, applied = false, onVerified, source) {
+export async function runCheck(project, batch, command, signal, applied = false, onVerified, source, internalBuild = false) {
   const selected = command === 'verify' ? ['npm', 'build'] : [command];
   if (
     typeof command !== 'string' ||
@@ -506,7 +507,7 @@ export async function runCheck(project, batch, command, signal, applied = false,
     const runs = [];
     for (const key of selected) {
       const port = ['node', 'npm'].includes(key) ? await checkPort() : undefined;
-      runs.push(await executeCheck(key, work.dir, port, signal));
+      runs.push(await executeCheck(key, work.dir, port, signal, undefined, internalBuild));
       if (signal?.aborted) break;
       if (runs.at(-1).ok && snapshotId(readTree(work.dir, true)) !== snapshot) {
         runs.at(-1).ok = false;

@@ -48,11 +48,11 @@ The picker displays profile names before sign-in. All profiles share the Mac acc
 
 ## Control who answers
 
-- Type `@cl` and press Tab to complete `@claude`. Use the arrow keys to choose a suggestion. Escape closes the list. Enter sends and Shift+Enter inserts a line break.
-- A new chat stays silent until you mention someone. Use `@chatgpt`, `@gemini`, `@claude` or `@all`. A name on its own asks for a view on the discussion so far.
-- Untagged follow-ups go to the last individual you addressed. After addressing several people, mention someone again. Check the recipient below the composer before sending.
-- Use **Silent note** to add context without inviting a reply. Notes are visible in later prompts. Click the token estimate to disable automatic follow-ups for a chat.
-- With several recipients, **Independent** gives them the same starting conversation. **Sequential** lets each see previous replies in that round. Mentions inside a reply never start another turn.
+- Type a message and press Enter to ask Codex. Shift+Enter inserts a line break. Change **Default assistant** in Settings or turn it off to require a choice for new chats and after group replies.
+- If the default is unavailable, Meetup selects the first available assistant in order of Codex, Gemini, Claude. Check the selection above the composer. Follow-ups stay with the last individual you addressed. Reply targets the original author.
+- Select one or more names or type `@codex`, `@gemini`, `@claude` or `@all`. The alias `@chatgpt` also works. Use Tab or Enter to complete a suggestion. Explicit requests never switch assistants automatically.
+- Use **Silent note** to add context without inviting a reply. Notes are visible in later prompts.
+- With several recipients, **Independent** gives them the same starting conversation. **In order** lets each see previous replies in that round. Mentions inside a reply never start another turn.
 - Use **Message options > Ask independently** to ask a second participant the original question with the preceding history. **No history** leaves out the transcript. Shared instructions, memory and approved decisions still apply.
 
 ## Manage context
@@ -85,7 +85,7 @@ Choose **Project permission** in the project settings. Saving a permission lets 
 
 - **Read only** limits implementation requests to inspection and disables MCP requests.
 - **Review changes** keeps proposed edits pending until you inspect and apply the diff.
-- **Trusted project** saves a checkpoint and automatically applies eligible text edits from an explicit Build request. Check for **Applied automatically** on the reply. Conflicts, partial results with warnings, possible deletions and large truncations stay under review. Meetup allows one active Build turn per folder, including overlapping folders in other projects or profiles on the same service. Wait for review to finish before starting another Build or applying or undoing a patch. Discuss and Plan remain available in other chats. Choose Sequential if later participants should see earlier edits.
+- **Trusted project** saves a checkpoint and automatically applies eligible text edits from an explicit Build request. Check for **Applied automatically** on the reply. Conflicts, partial results with warnings, possible deletions and large truncations stay under review. Meetup allows one active Build turn per folder, including overlapping folders in other projects or profiles on the same service. Wait for review to finish before starting another Build or applying or undoing a patch. Discuss and Plan remain available in other chats. Choose **In order** if later participants should see earlier edits.
 
 MCP actions require approval. Trusted projects can opt into automatic checks. Automatic edits do not commit, publish or deploy. Use the shield beside the mode selector to allow native subagents for a single Plan or Build turn where supported. Codex can run sandboxed commands. Claude has a restricted set of file tools. Gemini uses Antigravity's sandbox and edit settings. Capabilities differ between clients. A working copy does not isolate an untrusted project or CLI from the host.
 
@@ -97,7 +97,7 @@ The workspace copy is limited to 2,500 UTF-8 text files, 120 KB per file and 20 
 
 For example, send `@claude @chatgpt @gemini Implement a keyboard shortcut to open search and review the change.`
 
-**Build + review** is the default for group Build requests in the composer. The first tagged participant implements the request. Each remaining recipient inspects the result in Plan mode independently. Reviewers and verification start from separate copies of the same proposed text. Compare the source identifier on each review and its check report. This identifier covers eligible source files only. It excludes dependencies and ignored files. With `@all` the order starts with ChatGPT. Tag the builder first to choose someone else. Use Independent for separate proposals that require manual selection and approval or Sequential when you want each person to see all previous replies.
+**Build + review** is the default for group Build requests in the composer. The first tagged participant implements the request. Each remaining recipient inspects the result in Plan mode independently. Reviewers and verification start from separate copies of the same proposed text. Compare the source identifier on each review and its check report. This identifier covers eligible source files only. It excludes dependencies and ignored files. With `@all` the order starts with Codex. Tag the builder first to choose someone else. Use Independent for separate proposals that require manual selection and approval or **In order** when you want each person to see all previous replies.
 
 **Changes** lists edits in the current chat. Applied changes reach the shared checkout. A clean pending proposal becomes the shared draft in that chat. Subsequent Plan and Build turns use a copy containing that draft. A revision combines the edits against the original checkout and keeps the previous diff in history. Apply the cumulative diff once. Use **Use checkout** to set it aside, **Use as draft** to select a pending proposal or **Archive proposal** to keep only its history. If the checkout has changed underneath a draft, select the checkout and prepare a fresh change. Independent parallel proposals require an explicit selection. No history and independent second opinions skip the active draft.
 
@@ -150,18 +150,6 @@ launchctl print gui/$(id -u)/local.meetup.chat
 # Stop the service
 launchctl bootout gui/$(id -u)/local.meetup.chat
 ```
-
-### Update Meetup from a project chat
-
-1. Set the project folder to the checkout used for installation in the original profile.
-2. Choose **Trusted project**.
-3. Finish active turns across all profiles.
-4. Open **Changes** and choose **Update local Meetup**.
-5. Review the file list and source diff against the installed snapshot.
-6. Choose **Verify and restart** to run tests and build, back up SQLite and restart the local service.
-7. Reload after Meetup confirms the new version. Verify the updated behaviour and chat history.
-
-The update includes eligible saved project files. Only approve code you trust to run on your Mac. Failing checks leave the existing app running. A startup error can restore the previous release pointer for the next launch. The backup is separate and is never automatically restored. Installer and dependency changes need manual installation. The updater does not commit to Git or publish externally.
 
 ## Development
 

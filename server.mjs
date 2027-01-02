@@ -56,6 +56,7 @@ import {
 } from './core.mjs';
 import { catalog, mcp, folder, fileAction } from './tools.mjs';
 
+const internal = fs.existsSync(join(import.meta.dirname, 'dist', 'internal'));
 const now = () => Date.now();
 function must(v, msg = 'Invalid request.') {
   if (!v) throw Error(msg);
@@ -1804,7 +1805,7 @@ function openProfile(db, origin, infer, discover, {writers, interrupted, checkAc
       if(lockRoot && writers.get(lockRoot)===r)writers.delete(lockRoot);
     }
     if (action === 'patch' && result.verified && !b.statusOnly && !prefix &&
-        process.env.MEETUP_RELEASE && process.env.MEETUP_INSTALL_ROOT &&
+        internal && process.env.MEETUP_RELEASE && process.env.MEETUP_INSTALL_ROOT &&
         projectOf(r)?.permission === 'trusted' && projectOf(r).root === process.env.MEETUP_INSTALL_ROOT &&
         (!r.draftId || r.draftId === b.id)) {
       try {
@@ -1898,7 +1899,7 @@ export function start(port = 4317, infer = run, discover = providerModels, readM
     must(!duplicate, 'Choose a different profile name.');
     return name;
   }
-  const installRoot = process.env.MEETUP_RELEASE && process.env.MEETUP_INSTALL_ROOT;
+  const installRoot = internal && process.env.MEETUP_RELEASE && process.env.MEETUP_INSTALL_ROOT;
   const login = providerLogin({ connected(provider) {
     for (const selected of profiles.values()) selected.clearSignInWarning(provider);
   }});
@@ -1977,6 +1978,7 @@ export function start(port = 4317, infer = run, discover = providerModels, readM
       must(id === 'default', 'Use the original profile to import MCP settings.');
     if (action === 'deployPreview' || action === 'deployLocal') {
       must(id === 'default', 'Use the original profile to update Meetup.');
+      must(installRoot, 'Local updates are disabled for this installation.');
       return update(profile(id), { ...body, preview: action === 'deployPreview' });
     }
     if (action === 'profiles')
