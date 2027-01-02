@@ -1,3 +1,5 @@
+import { audience, availability } from './audience.mjs';
+import { withoutMentions } from './core.mjs';
 import { providerLogin } from './provider-login.mjs';
 import {journey,runBrowser,sites} from './browser-check.mjs';
 import {combineChanges} from './worktrees.mjs';
@@ -112,7 +114,7 @@ function filesFrom(input) {
 }
 // Keep legacy keys for the original profile. Each profile owns its own
 // in-memory jobs, sessions, notifications and persistence closures.
-function openProfile(db, origin, infer, discover, {writers, interrupted}, prefix, name, readMcp, bridge) {
+function openProfile(db, origin, infer, discover, {writers, interrupted, checkAccounts}, prefix, name, readMcp, bridge) {
   const index = historyIndex(db, prefix);
   const backups = chatBackups(data, prefix);
   const write = db.prepare('INSERT OR REPLACE INTO records VALUES (?,?)');
@@ -121,6 +123,28 @@ function openProfile(db, origin, infer, discover, {writers, interrupted}, prefix
     JSON.parse(db.prepare('SELECT value FROM records WHERE id=?').get(prefix + id)?.value || 'null') ?? def;
   const library=projectLibrary(get,save);
   const settings = get('settings', structuredClone(defaults));
+  settings.defaultAgent ??= defaults.defaultAgent;
+  const available = {};
+  const checks = {};
+  function record(device, report) {
+    available[device] = availability(report);
+    return available[device];
+  }
+  async function checkAvailability(r,device) {
+    const project=projectOf(r);
+    if(device==='mac' && (!isMac(project?.root) || !bridge?.info().online))return [];
+    const key=device==='mac'?project.root:device;
+    if(checks[key]?.until>now()) return checks[key].promise;
+    const promise=(device==='mac'?mac(project,'accountStatus',{}):checkAccounts())
+      .then(report=>record(device,report)).catch(()=>{delete checks[key];return available[device]=[]});
+    checks[key]={until:now()+180000,promise};
+    return promise;
+  }
+  function resolveAudience(r,b,history) {
+    must(b.selected==null || (Array.isArray(b.selected)&&b.selected.length<=ids.length &&
+      new Set(b.selected).size===b.selected.length && b.selected.every(id=>ids.includes(id))),'Invalid recipient selection.');
+    return audience(b,history,r,settings,projectOf(r),available).targets;
+  }
   if (name) {
     settings.name = name;
     save('settings', settings);
@@ -791,6 +815,9 @@ function openProfile(db, origin, infer, discover, {writers, interrupted}, prefix
         m.error = e.message;
         if(m.status === 'failed' && needsLogin(m.error)){
           const key=m.execution==='Mac'?'macProviderHealth':'providerHealth';
+          const device=m.execution==='Mac'?'mac':'server';
+          delete checks[device==='mac'?project?.root:device];
+          available[device]=available[device]?.filter(id=>id!==m.by);
           save(key,{...get(key,{}),[m.by]:{...get(key,{})[m.by],notice:'Last request failed authentication. Reconnect on '+(m.execution==='Mac'?'the Mac.':'the server.')}});
         }
       } finally {
@@ -980,12 +1007,16 @@ function openProfile(db, origin, infer, discover, {writers, interrupted}, prefix
       files = prepareFiles(r, b, remoteRefs);
     const previous = earlier(r, b);
     // Older open tabs label untagged drafts as notes. Keep that promise until reload.
-    const order = route(
+    const order = b.routingVersion===2 ? resolveAudience(r,b,previous) : route(
       text,
       previous,
       b.note,
       r.continueLast !== false && !(b.note === false && !b.expected && !b.access),
     );
+    if(b.routingVersion===2) {
+      must(Array.isArray(b.expected),'Check recipients before sending.');
+      must(b.note===true || order.length,'Choose who should reply or explicitly save a note.');
+    }
     if (b.expected)
       must(
         JSON.stringify(order) === JSON.stringify(b.expected),
@@ -1108,9 +1139,7 @@ function openProfile(db, origin, infer, discover, {writers, interrupted}, prefix
     if (compact) r.compact = compact;
     if (!r.messages.length && r.title === 'New chat')
       r.title =
-        text
-          .replace(/@(chatgpt|codex|claude|gemini|all)\b/gi, '')
-          .trim()
+        withoutMentions(text).replace(/^[,:! ]+/,'')
           .replace(/\s+/g, ' ')
           .slice(0, 60) ||
         files[0]?.name ||
@@ -1155,10 +1184,13 @@ function openProfile(db, origin, infer, discover, {writers, interrupted}, prefix
       bridge.revoke();
       return {};
     }
+    if(action==='availability')return checkAvailability(must(r),b.device==='mac'?'mac':'server');
     if (action === 'status') return status();
     if (action === 'providerHealth') {
       const device=b.device==='mac' && isMac(projectOf(r)?.root);
       const report = device ? await mac(projectOf(r),'accountStatus',{}) : await status();
+      record(device?'mac':'server',report);
+      delete checks[device?projectOf(r).root:'server'];
       const usage = get(device?'macProviderHealth':'providerHealth', {});
       return Object.fromEntries(Object.entries(report).map(([id, value]) => [id, {
         status: value.startsWith('Claude login saved.') && usage[id]?.last > (usage[id]?.connected || 0)
@@ -1177,6 +1209,7 @@ function openProfile(db, origin, infer, discover, {writers, interrupted}, prefix
     }
     if (action === 'settings') {
       checkChoices(b.settings);
+      if('defaultAgent' in b.settings)must([...ids,'none'].includes(b.settings.defaultAgent),'Choose a valid default assistant.');
       if('memory' in b.settings)must((b.settings.memoryVersion||0)===(settings.memoryVersion||0),
         'Profile memory changed. Reopen the profile before saving.');
       for (const k of Object.keys(defaults))
@@ -1550,7 +1583,7 @@ function openProfile(db, origin, infer, discover, {writers, interrupted}, prefix
     }
     if (action === 'context') {
       const past = earlier(r, b);
-      const targets = route(b.text, past, b.note, r.continueLast !== false);
+      const targets = b.routingVersion===2 ? resolveAudience(r,b,past) : route(b.text, past, b.note, r.continueLast !== false);
       const current = {
         by: 'user',
         targets,
@@ -1788,6 +1821,7 @@ function openProfile(db, origin, infer, discover, {writers, interrupted}, prefix
     clearSignInWarning(id) {
       const history = get('providerHealth', {});
       const entry = history[id] ??= {};
+      delete checks.server;
       entry.connected = now();
       if (entry.notice?.startsWith('Last request failed authentication.')) delete entry.notice;
       save('providerHealth', history);
@@ -1828,7 +1862,8 @@ function openProfile(db, origin, infer, discover, {writers, interrupted}, prefix
   };
 }
 
-export function start(port = 4317, infer = run, discover = providerModels, readMcp) {
+export function start(port = 4317, infer = run, discover = providerModels, readMcp,
+  checkAccounts = status) {
   process.umask(0o077);
   fs.mkdirSync(join(data, 'work'), { recursive: true });
   const access = loadAccess(data);
@@ -1840,7 +1875,7 @@ export function start(port = 4317, infer = run, discover = providerModels, readM
   const local = 'http://127.0.0.1:' + port;
   const origin = access?.origin || local;
   // All profiles share local files, including projects with different IDs.
-  const locks = {writers:new Map(), interrupted:new Map()};
+  const locks = {writers:new Map(), interrupted:new Map(), checkAccounts};
   const profiles = new Map();
   const bridge = access && loadBridge(data, () => {
     for (const w of profiles.get('default')?.watchers ?? []) w.write('data: update\n\n');

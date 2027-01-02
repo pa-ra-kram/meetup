@@ -126,6 +126,7 @@ export function AccountMenu({
         </>
       }
     >
+      <button onClick={() => settings('General')}><Settings2/>General</button>
       <button onClick={() => settings('Profile & memory')}>
         <Brain />
         Profile & memory

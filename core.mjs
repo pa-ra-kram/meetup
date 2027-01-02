@@ -1,23 +1,31 @@
 import { direction } from './coordination.mjs';
 export const people = { chatgpt: 'ChatGPT', gemini: 'Gemini', claude: 'Claude' };
 export const ids = Object.keys(people);
-export function recipients(body) {
-  const plain = body
-    .replace(/^(?: {0,3}>.*)$/gm, '')
-    .replace(/```[\s\S]*?(?:```|$)|`[^`\n]*`|https?:\/\/\S+/g, ' ');
-  const result = new Set();
-  for (const match of plain.matchAll(
-    /(?:^|[^\p{L}\p{N}_.@/\\-])@(chatgpt|codex|gemini|claude|all)(?![\p{L}\p{N}_-])/giu,
-  )) {
-    const id = match[1].toLowerCase();
-    if (id === 'all') ids.forEach((id) => result.add(id));
-    else result.add(id === 'codex' ? 'chatgpt' : id);
+// Keep offsets in the original text. Routing, presentation and recipient
+// toggles must agree on literal email addresses, URLs, quotes and code.
+export function mentionParts(body = "") {
+  const ignored = /```[\s\S]*?(?:```|(?![\s\S]))|~~~[\s\S]*?(?:~~~|(?![\s\S]))|`[^`\n]*`|^ {0,3}>.*$|https?:\/\/\S+/gm;
+  const mask = body.replace(ignored, s => ' '.repeat(s.length));
+  const matches = mask.matchAll(/(?<![\p{L}\p{N}_.@/\\-])@(chatgpt|codex|gemini|claude|all)(?![\p{L}\p{N}_-])/giu);
+  let at = 0;
+  const parts = [];
+  for (const m of matches) {
+    if (m.index > at) parts.push({text:body.slice(at,m.index)});
+    const name=m[1].toLowerCase();
+    parts.push({text:m[0],id:name==='codex'?'chatgpt':name});
+    at=m.index+m[0].length;
   }
-  return [...result];
+  if (at<body.length) parts.push({text:body.slice(at)});
+  return parts;
+}
+export const withoutMentions = text => mentionParts(text).filter(p=>!p.id).map(p=>p.text).join('').trim();
+export function recipients(body) {
+  return [...new Set(mentionParts(body).flatMap(p=>p.id==='all'?ids:p.id?[p.id]:[]))];
 }
 export const defaults = {
   name: 'You',
   developerMode: false,
+  defaultAgent: 'chatgpt',
   profile: '',
   memory: '',
   imports: {},
@@ -208,7 +216,7 @@ export function suggestions(trigger, files = []) {
   if (!trigger) return [];
   const q = trigger.query.toLowerCase();
   return trigger.kind === '@'
-    ? [...ids, 'all'].filter((id) => id.startsWith(q)).map((id) => '@' + id)
+    ? ['codex', ...ids.slice(1), ...(q.startsWith('ch') ? ['chatgpt'] : []), 'all'].filter((id) => id.startsWith(q)).map((id) => '@' + id)
     : files
         .filter((f) => f.toLowerCase().includes(q))
         .slice(0, 9)

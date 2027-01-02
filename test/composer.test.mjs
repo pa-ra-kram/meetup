@@ -22,7 +22,9 @@ test(
       calls.push({ id, prompt, images, runtime });
       return fake(id, prompt, s, images, signal, update, runtime);
     };
-    const server = start(port, infer, async (id) => []);
+    const server = start(port, infer, async () => [], undefined, async()=>({
+      chatgpt:'ChatGPT signed in',claude:'Claude login saved',gemini:'100% remaining',
+    }));
     await once(server, 'listening');
     async function api(action, body = {}) {
       const res = await fetch('http://127.0.0.1:' + port + '/api/' + action, {
@@ -74,6 +76,33 @@ test(
         await page.locator('.profileGrid button').first().click();
         await page.getByRole('button', { name: 'Room A', exact: true }).click();
         await page.locator('button.row.selected').filter({ hasText: 'Room A' }).waitFor();
+        const msg=page.locator('.composer textarea');
+        const send=page.locator('button[title=Send]');
+        const recipient=(name)=>page.locator('.recipients').getByRole('button',{name,exact:true});
+        const literal='Compare hello@claude.com with the sample `@gemini`';
+        await msg.fill(literal);
+        await recipient('All three').click();
+        assert.equal(await msg.inputValue(),literal);
+        await recipient('Clear').click();
+        assert.ok(await send.isDisabled());
+        await recipient('Codex').click();
+        await send.click();
+        await page.getByText('fixture',{exact:true}).waitFor();
+        assert.equal(calls.at(-1).id,'chatgpt');
+        assert.equal(await page.locator('article mark').count(),0);
+        await msg.fill('@cl');
+        await msg.press('Enter');
+        assert.equal((await msg.inputValue()).trim(),'@claude');
+        await msg.fill('@claude second question');
+        await send.click();
+        await page.waitForFunction(()=>document.querySelectorAll('article').length===4);
+        const first=page.locator('article').nth(1);
+        await first.hover();
+        await first.locator('button[title=Reply]').click();
+        await msg.fill('Please expand on this');
+        await send.click();
+        await page.waitForFunction(()=>document.querySelectorAll('article').length===6);
+        assert.equal(calls.at(-1).id,'chatgpt');
         await page
           .locator('.composer input[type=file]')
           .setInputFiles({
@@ -89,7 +118,7 @@ test(
         await page.waitForTimeout(100);
         assert.equal(await page.locator('.composer .pills').count(), 0);
         await page.locator('button[title=Send]').click();
-        await page.waitForFunction(() => document.body.innerText.includes('fixture'));
+        await page.waitForFunction(() => document.querySelectorAll('article').length===2 && document.body.innerText.includes('fixture'));
         assert.ok(!calls.at(-1).prompt.includes('Synthetic A only'));
         fake=async()=>({text:'Request\n```meetup\n{"tool":"memory.search","args":{"q":"test"}}\n```'});
         await page.locator('.composer textarea').fill('@claude Request history');

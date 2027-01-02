@@ -1,3 +1,5 @@
+import { Recipients, DefaultAgent, labels, useAvailability } from './Recipients';
+import { audience } from '../audience.mjs';
 import { AccountMenu, ChatMenu, ComposeMenu } from './Controls';
 import {Transfer} from './Transfer';
 import { AlertToggle, Alerts, Schedule } from './Schedule';
@@ -54,7 +56,7 @@ import {
 import {
   people,
   recipients,
-  route,
+  mentionParts, withoutMentions,
   completion,
   suggestions,
   capabilities,
@@ -68,6 +70,7 @@ import { modelTask } from '../model-policy.mjs';
 import { imageCommand, composerMode, workspaceMode, needsInterpretation } from '../intent.mjs';
 import './style.css';
 import './shell.css';
+import './conversation.css';
 
 const permissions: Record<string, string> = {
   read: 'Read only',
@@ -111,7 +114,6 @@ function ProposalVersion({ patch }: { patch: Obj }) {
   );
 }
 
-const labels: Record<string, string> = people;
 const providers = ['chatgpt', 'gemini', 'claude'];
 const time = (at: number) => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 function Meetup() {
@@ -173,6 +175,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     narrow.addEventListener('change', collapse);
     return () => narrow.removeEventListener('change', collapse);
   }, []);
+  const [selected, choose] = useState<string[]>();
   const [note, N] = useState(false);
   const [draft, D] = useState(''),
     [files, F] = useState<Obj[]>([]),
@@ -189,6 +192,9 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     [working, W] = useState(false),
     [connected, K] = useState(true),
     [source, I] = useState('chatgpt');
+  const macRoom=!!state?.projects.find(p=>p.id===room?.project)?.root?.startsWith('mac:');
+  const available=useAvailability(profileId,active,macRoom,connected,
+    JSON.stringify([state?.accounts,state?.macAccounts,macRoom&&state?.companion?.online]));
   const input = useRef<HTMLTextAreaElement>(null),
     scroll = useRef<HTMLDivElement>(null),
     follow = useRef(true),
@@ -298,6 +304,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     fileEpoch.current++;
     reading.current=0;
     setUploading(false);
+    choose(undefined);
     setRetryOf('');
     setAccess('');
     O('auto');
@@ -335,7 +342,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
         note,
         once,
         independent,
-        review, retryOf,
+        review, retryOf, selected,
         access,
       };
       const old = drafts.current[id];
@@ -351,6 +358,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
         N(old.note);
         setOnce(old.once);
         setIndependent(old.independent || '');
+        choose(old.selected);
         setReview(old.review || '');
         setRetryOf(old.retryOf || '');
       }
@@ -405,7 +413,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
           cur.messages.findIndex((m) => m.id === (edit || independent)),
         )
       : cur.messages;
-  const targets = route(draft, before, note, cur.continueLast !== false) as string[];
+
   const trigger = showTags ? completion(draft, cursor) : null;
   const choices = suggestions(trigger, paths) as string[];
   function complete(item: string) {
@@ -436,11 +444,11 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     open('Second opinion', {
       id: original.id,
       provider: providers.find((k) => k !== m.by),
-      text: original.text.replace(/@(chatgpt|codex|claude|gemini|all)\b/gi, '').trim(),
+      text: withoutMentions(original.text),
       files: original.files || [],
     });
   }
-  const activeTarget = targets.length === 1 && !recipients(draft).length && !note;
+
   const action = (type: string, p: Obj = {}) => api(type, { room: active, ...p });
   const quick = (type: string, p: Obj = {}) =>
     act(async () => {
@@ -461,25 +469,16 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     });
 
   const author = (by: string) => labels[by] || (by === 'tool' ? 'Tool result' : settings.name || 'You');
-  const tag = (id: string) => {
+  function setAudience(next:string[]) {
     N(false);
-    let s = draft.replace(/(^|\s)@$/, '$1');
-    if (id === 'all') {
-      s = s.replace(/@(claude|gemini|codex|chatgpt|all)\b\s*/gi, '');
-      if (targets.length !== 3) s = '@all ' + s;
-    } else if (!activeTarget && targets.includes(id)) {
-      if (targets.length === 3)
-        s =
-          targets
-            .filter((k) => k !== id)
-            .map((k) => '@' + k + ' ')
-            .join('') + s.replace(/@(claude|gemini|codex|chatgpt|all)\b\s*/gi, '');
-      else s = s.replace(new RegExp('@' + (id === 'chatgpt' ? '(chatgpt|codex)' : id) + '\\b\\s*', 'ig'), '');
-    } else s = (s.trim() ? s.trim() + ' ' : '') + '@' + id + ' ';
-    D(s);
+    const parts=mentionParts(draft);
+    const text=parts.filter(p=>!p.id || (p.id==='all'?next.length===3:next.includes(p.id))).map(p=>p.text).join('');
+    if(text!==draft)D(text.trimStart());
+    const extra=next.filter(id=>!recipients(text).includes(id));
+    choose(extra.length || !next.length ? extra : undefined);
     T(false);
     input.current?.focus();
-  };
+  }
   // Draft overrides (review, retry, edit) expire on send. Only an explicit
   // selector change sets a preference for this browser, profile, chat and workspace.
   const modeKey = JSON.stringify(['meetupMode', profileId, active, project?.id, project?.workspaceKey]);
@@ -488,6 +487,13 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     ? pref.mode : selectedMode?.key === modeKey ? selectedMode.value : localStorage.getItem(modeKey);
   const generating = !note && imageCommand(draft);
   const chosen = generating || (retryOf && !project?.root) ? 'discuss' : composerMode(access, savedMode, project);
+  const destination=audience({text:draft,note,selected,quote:quote?.id,access:chosen,independent,review,blind,files,
+    flow:mode==='lead'?'lead':undefined,mode},before,cur,settings,project,available);
+  const targets=destination.targets as string[];
+  const implicit=['continue','default','reply','fallback'].includes(destination.source);
+  const activeTarget=implicit && targets.length===1;
+  const invalidImage=generating && targets.includes('claude');
+  const blocked=!note && (!targets.length || invalidImage);
   const preview = workspaceMode(
     { text: draft, access: chosen, independent, review, blind, quote, files, flow: mode === 'lead' ? 'lead' : undefined, mode: ['auto','lead','debate','synthesis'].includes(mode) ? 'team' : mode },
     before,
@@ -515,7 +521,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
   const canLead=!generating&&!note&&!blind&&!independent&&!!targets.length;
   const flow=canLead&&(mode==='lead'||(targets.length>1&&!routing&&preview.access!=='build'&&['debate','synthesis'].includes(mode)))?mode:undefined;
   const payload = {
-    expected: targets,
+    expected: targets, selected, routingVersion:2,
     preview: { ...preview, draftId: cur.draftId, cursor: before.at(-1)?.id },
     workspaceKey: project?.workspaceKey,
     access: chosen,
@@ -534,7 +540,9 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     once,
   };
   async function send(extra?: Obj) {
-    if (reading.current || cur.busy || sending || cur.id !== active) return;
+    if(cur.busy)return toast('Still responding. Your message is waiting in the composer.');
+    if (reading.current || sending || cur.id !== active) return;
+    if(blocked)return toast(invalidImage?'Choose Codex or Gemini for images.':'Choose who should reply.');
     if (!extra && native && !project?.workspaceKey) {
       open('Native workspace', {});
       return;
@@ -580,6 +588,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
   const projectForm = (p?: Obj) =>
     open('Project', p || { title: '', root: '', rules: '', memory: '', connections: [], permission: 'read' });
   const settingsForm = (key: string) => {
+    if (key==='General') return open(key,{defaultAgent:settings.defaultAgent, developerMode:developer});
     if (key === 'Models') {
       open(key, {
         models: once?.models ?? settings.models,
@@ -687,6 +696,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
     setAccess(m.automatic ? 'auto' : m.access || 'auto');
     N(!!m.note);
     D(m.text);
+    choose(m.targets);
     B(m.id);
     F((m.files || []).filter((f: Obj) => !f.ref));
     O(m.mode || 'auto');
@@ -1073,6 +1083,8 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                         <IconButton
                           title="Reply"
                           click={() => {
+                            choose(undefined);
+                            N(false);
                             U(m);
                             input.current?.focus();
                           }}
@@ -1104,9 +1116,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                     )}
                     {m.by === 'user' ? (
                       <div className="plain">
-                        {m.text
-                          .split(/(@(?:chatgpt|gemini|codex|claude|all)\b)/gi)
-                          .map((s: string, j: number) => (j % 2 ? <mark key={j}>{s}</mark> : s))}
+                        {mentionParts(m.text).map((part:Obj,j:number)=>part.id?<mark key={j}>{part.text}</mark>:part.text)}
                       </div>
                     ) : m.by === 'tool' ? (
                       <details className={m.check ? 'runLog' : undefined}
@@ -1282,25 +1292,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
           )}
         </section>
         <div className="bottom">
-            {!visible.length && (
-              <div className="welcome">
-                <h1>{cur.title === 'New chat' ? 'New chat' : cur.title}</h1>
-                <div className="members" aria-label="Choose recipients">
-                  <span>To</span>
-                  {providers.map((id) => (
-                    <button key={id} aria-pressed={targets.includes(id)} onClick={() => tag(id)}>
-                      <Avatar id={id} />
-                      {labels[id]}
-                      {targets.includes(id) && <Check />}
-                    </button>
-                  ))}
-                  <button className="everyone" onClick={() => tag('all')}>
-                    {targets.length === 3 ? 'Clear' : 'All three'}
-                  </button>
-                </div>
-              </div>
-            )}
-
+          {!visible.length && <div className="welcome"><h1>{cur.title==='New chat'?'What are we working on?':cur.title}</h1></div>}
           <RunControls key={lastUser?.id} user={lastUser} busy={!!cur.busy} draft={draft} clear={()=>D(v=>v===draft?'':v)} hasFiles={!!files.length}
             prepare={text=>{if(draft||files.length)return toast('Save your draft first.');D(text);setAccess('plan');input.current?.focus()}}
             request={action} fail={fail} />
@@ -1312,6 +1304,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
               addFiles(Array.from(e.dataTransfer.files));
             }}
           >
+            {!note && <Recipients targets={targets} implicit={implicit} image={generating} choose={setAudience}/>}
             {uploading && <small role="status">Reading attachments. Switching chats cancels the upload.</small>}
               {shared && !blind && !independent && (
               <div className="quote">
@@ -1403,7 +1396,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing) return;
                 if (choices.length) {
-                  if (e.key === 'Tab' && !e.shiftKey) {
+                  if ((e.key === 'Tab' || e.key === 'Enter') && !e.shiftKey) {
                     e.preventDefault();
                     complete(choices[choice] || choices[0]);
                     return;
@@ -1439,6 +1432,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                 <ComposeMenu
                   generate={generating ? undefined : () => {
                     N(false); T(false); O('parallel'); setDelegation(false);
+                    if(selected?.includes('claude'))choose(selected.length===1?undefined:selected.filter(id=>id!=='claude'));
                     D('/image ' + draft); input.current?.focus();
                   }}
                   attach={() => upload.current?.click()}
@@ -1557,7 +1551,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                     <button
                       title="Send"
                       className="send"
-                      disabled={state.rehearsal || uploading || sending || (!draft.trim() && !files.length)}
+                      disabled={blocked || state.rehearsal || uploading || sending || (!draft.trim() && !files.length)}
                       onClick={() => send()}
                     >
                       <ArrowUp />
@@ -1577,9 +1571,9 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
             <span role="status">
               {project?.root?.startsWith('mac:')&&!mac?.online&&<b className="macAway">Mac offline. </b>}
               {note
-                ? 'Saved as a note. No one will reply.'
+                ? 'No immediate reply. This note will be shared in future chat context.'
                 : generating && (!targets.length || targets.includes('claude'))
-                  ? 'Tag ChatGPT or Gemini for an image.'
+                  ? 'Choose only Codex or Gemini to generate images.'
                 : targets.length
                   ? workflow==='worktrees'?'Assign separate files to each writer. Review the combined draft before applying.': flow ? author(targets[0])+' leads / '+(flow==='lead'?'Plan, execute, summarize':'Independent first round')+' / extra calls' : (team && workflow === 'team' ? '' : activeTarget ? 'Continuing with ' : 'Reply from ') +
                     (workflow === 'team' && team
@@ -1596,8 +1590,8 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                         : '') +
                     (developer && targets.length === 1 ? ' / ' + modelLabel : '')
                   : draft || files.length
-                    ? 'No recipient. This will be saved as a note.'
-                    : visible.length?'Type @ to choose who replies.':'Choose a recipient above or type @.'}
+                    ? destination.source==='checking'?'Checking accounts...':destination.source==='unavailable'?'No connected assistant found. Check Accounts or choose one manually.':'Choose who should reply.'
+                    : visible.length?'Type @ to choose who replies.':'Choose who should reply.'}
             </span>
             {(cur.compact||developer)&&<button className="quiet" onClick={contextOptions}>{cur.compact?'Compacted':estimate.toLocaleString()+' tokens'}<ChevronDown/></button>}
           </div>
@@ -2259,6 +2253,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                   <Evidence request={action} fail={fail} />
                 </>
               )}
+              {modal==='General' && <DefaultAgent value={form.defaultAgent} change={id=>editField('defaultAgent',id)}/>}
               {modal === 'Profile & memory' && (
                 <>
                   <p>
@@ -2358,7 +2353,7 @@ function App({ profileId, switchProfile }: { profileId: string; switchProfile: (
                   <p>
                     {form.targets.length
                       ? 'Preview for ' + author(form.targets[0])
-                      : 'No recipients. Sample context for ChatGPT.'}{' '}
+                      : 'No recipients. Sample context for Codex.'}{' '}
                     {form.resumed ? 'Resuming a client session. Earlier context stays with the client. ' : ''}{' '}
                     Models receive images separately. CLI settings may add further instructions.
                   </p>
