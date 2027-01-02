@@ -1216,8 +1216,9 @@ function openProfile(db, origin, infer, discover, {writers, interrupted, checkAc
       delete checks[device?projectOf(r).root:'server'];
       const usage = get(device?'macProviderHealth':'providerHealth', {});
       return Object.fromEntries(Object.entries(report).map(([id, value]) => [id, {
-        status: value.startsWith('Claude login saved.') && usage[id]?.last > (usage[id]?.connected || 0)
-          ? 'Claude login saved.' : value,
+        status: value.startsWith('Claude login saved.') && needsLogin(usage[id]?.notice || '')
+          ? 'Claude has a saved login, but the last request failed authentication. Test the login or reconnect.'
+          : value,
         last: usage[id]?.last, notice: usage[id]?.notice,
       }]));
     }

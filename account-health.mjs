@@ -48,6 +48,35 @@ export function connectionNotice(c, origin, now = Date.now()) {
 
 // A failed request stays in the transcript. Its sign-in action is only useful
 // until this provider on this device has reconnected or answered again.
+// Fixed messages only. Provider output may include private account details.
+export function claudeAuthIssue(details) {
+  if (/keychain|user interaction is not allowed|errSecInteractionNotAllowed/i.test(details))
+    return 'Claude cannot access the macOS Keychain. Check the login Keychain on the machine running Claude, then check accounts again.';
+  if (/another .*refreshing|refresh (?:lock|in progress)|renewal in progress|\.oauth_refresh\.lock/i.test(details))
+    return 'Claude is renewing its session. Wait a moment and try again.';
+  if (/ECONNRESET|ENOTFOUND|ETIMEDOUT|network error|fetch failed|socket hang up|timed? ?out|\b50[234]\b/i.test(details))
+    return 'Claude could not reach the service. Try again shortly.';
+  if (/invalid.grant|revoked|refresh token (?:has |was )?(?:expired|invalid)/i.test(details))
+    return 'Claude rejected the saved session. Sign in again.';
+  if (/oauth session expired|token (?:has )?expired|login expired|could not be refreshed|failed to refresh|refresh failed/i.test(details))
+    return 'Claude could not renew the saved session. Sign in again.';
+  if (/not (?:logged|signed) in|logged out|signed out|please run (?:\/login|claude auth login)/i.test(details))
+    return 'Claude has no active login here. Sign in again.';
+  if (/\b401\b|authentication_error|unauthorized|invalid bearer token|invalid oauth/i.test(details))
+    return 'Claude rejected the current login. Sign in again.';
+  return '';
+}
+
+export function claudeStatus(info, now = Date.now()) {
+  if (info?.loggedIn === false) return 'Claude has no active login here. Sign in again.';
+  if (info?.loggedIn !== true) return 'Could not check the Claude account. Try again.';
+  if (info.authMethod !== 'claude.ai') return 'Select a Claude subscription at sign-in.';
+  // loginExpiresAt is the lifetime of the login, not a short-lived access token.
+  if (typeof info.loginExpiresAt === 'string' && Date.parse(info.loginExpiresAt) <= now)
+    return 'Claude login expired. Sign in again.';
+  return 'Claude login saved. A request is needed to verify the session.';
+}
+
 export function needsLogin(message) {
   return /sign[ -]in|signed out|logged out|not logged in|failed authentication|login expired|auth login|oauth session expired|reconnect on|google needs verification/i.test(message);
 }

@@ -44,6 +44,12 @@ export function promptFrom(provider, raw) {
       if (deviceCode && !url.search) return { url: url.href, deviceCode };
       continue;
     }
+    // Recent releases use a single opaque authorization request ID.
+    // Accept only the fixed provider path and a complete CLI code prompt.
+    if (provider === 'claude' && /^https:\/\/claude\.ai\/oauth\/authorize\?[A-Za-z0-9_-]{45}$/.test(link)) {
+      if (/paste code here if prompted\s*>/i.test(text)) return { url: link };
+      continue;
+    }
     const params = url.searchParams;
     if (
       !['state', 'client_id', 'code_challenge', 'redirect_uri', 'response_type'].every(

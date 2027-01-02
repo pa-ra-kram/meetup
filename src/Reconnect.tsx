@@ -137,7 +137,7 @@ function Login({ provider, refreshed, retry, close }: Props & { close: () => voi
       <div role="status">
         {phase === 'starting' && 'Requesting a sign-in link...'}
         {phase === 'verifying' && 'Verifying the server account...'}
-        {phase === 'connected' && 'The server confirmed your sign-in. Send a message to test it.'}
+        {phase === 'connected' && 'Login saved on the server. Send a message to verify access.'}
         {phase === 'expired' && 'Sign-in expired. Start again for a fresh link.'}
         {phase === 'failed' && 'Sign-in was cancelled or failed. Start again to get a new link.'}
         {phase === 'unverified' &&

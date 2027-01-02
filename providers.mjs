@@ -1,5 +1,5 @@
 import { visualReply } from './visual-reply.mjs';
-import { eventNotice, geminiStatus } from './account-health.mjs';
+import { eventNotice, geminiStatus, claudeAuthIssue, claudeStatus } from './account-health.mjs';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { join } from 'node:path';
@@ -276,7 +276,8 @@ export async function run(id, prompt, settings, images, signal, update, runtime 
             return { ...result, warning: result.warning || warning + ' Retried with file tools.' };
           }
         }
-        throw Error(failure(id, error || details));
+        const issue = id === 'claude' && claudeAuthIssue(error + '\n' + details);
+        throw Error(issue || failure(id, error || details));
       }
       return { text: answer, usage, session, quota, ...(visual ? { visual } : {}) };
     } finally {
@@ -309,17 +310,21 @@ export async function status(only) {
             /using ChatGPT/i.test(stdout + stderr) ? 'ChatGPT signed in. Remaining quota unknown.' : 'Check ChatGPT sign-in',
           ];
         const info = JSON.parse(stdout);
-        if (id === 'claude')
-          return [
-            id,
-            info.loggedIn && info.authMethod === 'claude.ai'
-              ? 'Claude login saved. A request is needed to verify the session.'
-              : 'Check Claude subscription sign-in',
-          ];
+        if (id === 'claude') return [id, claudeStatus(info)];
         return [id, geminiStatus(info.response)];
       } catch (e) {
         if (e.code === 'ENOENT') return [id, 'CLI missing on the host.'];
         const details = String(e.stderr || '') + String(e.stdout || '');
+        if (id === 'claude') {
+          const issue = claudeAuthIssue(String(e.stderr || ''));
+          if (issue) return [id, issue];
+          // The CLI exits 1 with valid JSON when the account is signed out.
+          try {
+            const info = JSON.parse(e.stdout);
+            if (info.loggedIn === false) return [id, claudeStatus(info)];
+          } catch {}
+          return [id, claudeAuthIssue(details) || 'Could not check the Claude account. Try again.'];
+        }
         if (/quota|rate.?limit|usage.?limit|429/i.test(details))
           return [id, 'Provider usage limit reached. Try later.'];
         if (/503|502|504|overloaded|service unavailable|ECONNRESET|ETIMEDOUT/i.test(details))

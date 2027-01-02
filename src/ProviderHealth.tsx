@@ -57,7 +57,8 @@ export function ProviderHealth({
               )}
             </div>
             {entry && <p>{accountMessage(entry.status, remote)}</p>}
-            {history?.notice && <p className="warning">{history.notice}</p>}
+            {history?.notice && !(needsLogin(history.notice) && needsLogin(entry?.status || '')) &&
+              <p className="warning">{history.notice}</p>}
             {history?.last && <small>Last reply on this host {new Date(history.last).toLocaleString()}</small>}
             {!remote && help === id && (
               <p>
@@ -68,7 +69,9 @@ export function ProviderHealth({
           </div>
         );
       })}
-      <p>Quota is unknown unless reported by the provider. Checking accounts sends no prompts.</p>
+      <p>Checking accounts sends no prompts. A saved login can still expire.</p>
+      {remote && <small>To test Claude, send <code>@claude Test your login</code> in Discuss.
+        This uses one request without chat history or project files.</small>}
       <button className="secondary" disabled={busy} onClick={refresh}>
         {busy ? 'Checking...' : 'Check accounts'}
       </button>

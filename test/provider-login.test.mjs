@@ -114,3 +114,44 @@ test('auth recovery follows the device, provider and time of failure', async () 
   assert.ok(!resolvedLogin({ ...m, finishedAt: 61 }, server, {}));
   assert.ok(resolvedLogin({ ...m, execution: 'Mac' }, {}, { claude: { last: 80 } }));
 });
+
+test('accept the short consent URL only from the expected host and complete prompt', t => {
+  const link='https://claude.ai/oauth/authorize?'+'x_9-A'.repeat(9);
+  const prompt='\nPaste code here if prompted > ';
+  const {child,send}=fixture(t);
+  child.stdout.write(link+'\nPaste code');
+  assert.equal(send('poll').phase,'starting');
+  child.stdout.write(' here if prompted > ');
+  assert.equal(send('poll').url,link);
+  for (const bad of [link+'#x',link+'&redirect_uri=x',link.slice(0,-1),link+'x',
+      link.replace('claude.ai','claude.ai.example.org'),link.replace('https','http'),
+      link.replace('authorize','authorize/other'),link.replace('claude.ai','user@claude.ai')])
+    assert.equal(promptFrom('claude',bad+prompt),undefined);
+  assert.equal(promptFrom('gemini',link+prompt),undefined);
+  assert.equal(promptFrom('claude',link+'\n'),undefined);
+});
+
+test('separate missing account, expired login, temporary renewal and Keychain errors', async()=>{
+  const {claudeAuthIssue,claudeStatus,needsLogin}=await import('../account-health.mjs');
+  const login={loggedIn:true,authMethod:'claude.ai',email:'private@example.org'};
+  assert.match(claudeStatus(login),/^Claude login saved/);
+  assert.match(claudeStatus({...login,loginExpiresAt:'2000-01-01T00:00:00Z'}),/expired/);
+  assert.ok(needsLogin(claudeStatus({...login,loggedIn:false})));
+  assert.doesNotMatch(claudeStatus({...login,authMethod:'api_key'}),/^Claude login saved/);
+  const raw='private@example.org sample-code-123';
+  for(const [reason,expected,reconnect] of [
+    ['Keychain access denied during login',/Keychain/,false],
+    ['another Claude Code process is refreshing it',/renewing/,false],
+    ['OAuth session expired and could not be refreshed',/could not renew/,true],
+    ['OAuth login refresh failed ENOTFOUND',/reach the service/,false],
+    ['invalid_grant',/rejected the saved session/,true],
+    ['Not logged in. Please run /login',/no active login/,true],
+    ['401 authentication_error',/rejected the current login/,true],
+  ]) {
+    const issue=claudeAuthIssue(reason+' '+raw);
+    assert.match(issue,expected);
+    assert.equal(needsLogin(issue),reconnect);
+    assert.doesNotMatch(issue,/private|sample-code/);
+  }
+  assert.equal(claudeAuthIssue('usage limit'),"");
+});
